@@ -5,11 +5,10 @@ import time
 import streamlit as st
 import pandas as pd
 from Bio import Entrez, SeqIO, Phylo
-from Bio.Phylo.TreeConstruction import DistanceCalculator, DistanceTreeConstructor
+from Bio.Phylo.TreeConstruction import DistanceMatrix, DistanceTreeConstructor
 import matplotlib.pyplot as plt
 from io import BytesIO
-from Bio.Align import MultipleSeqAlignment
-from Bio.Seq import Seq
+from Bio.Align import PairwiseAligner
 from Bio.SeqRecord import SeqRecord
 from copy import deepcopy
 from matplotlib.collections import LineCollection
@@ -103,7 +102,7 @@ header[data-testid="stHeader"] {{
 }}
 
 div[data-testid="stButton"] > button {{
-    width: 300% !important;
+    width: 100% !important;
     min-width: 160px !important;
     box-sizing: border-box !important;
 }}
@@ -204,8 +203,541 @@ h1, h2, h3 {{
 # ========== NCBI CONFIG ==========
 Entrez.email = "poonthakorn@gmail.com"
 
+ND5_FEATURE_TYPES = {"CDS", "gene", "misc_feature", "region", "exon", "mat_peptide"}
+ND5_GENE_ALIASES = {
+    "nd5",
+    "nad5",
+    "mt-nd5",
+    "mtnd5",
+    "nadh5",
+    "nadh dehydrogenase subunit 5",
+    "nad dehydrogenase subunit 5",
+    "nad5 gene",
+}
+
+
+def _normalize_label_value(value):
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).split())
+
+
+def _normalized_species_key(name):
+    cleaned = re.sub(r"\s+", " ", (name or "").strip())
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned)
+    parts = cleaned.split()
+    if len(parts) >= 2:
+        return " ".join(parts[:2]).casefold()
+    return cleaned.casefold()
+
+
+def build_species_search_term(species_name):
+    base_name = normalize_search_query(species_name)
+    if not base_name:
+        return ""
+
+    exact_name = resolve_taxonomy_species_name(base_name)
+    if not exact_name:
+        exact_name = base_name
+
+    nd5_search_terms = [
+        '"ND5"[Gene]',
+        '"NADH dehydrogenase subunit 5"[Gene]',
+        '"NAD5"[Gene]',
+        '"ND5"[Title]',
+        '"NADH dehydrogenase subunit 5"[Title]',
+    ]
+    gene_clause = " OR ".join(nd5_search_terms)
+    return f'"{exact_name}"[Organism] AND mitochondrion[filter] AND ({gene_clause})'
+
+
+def normalize_ncbi_identifier(value):
+    text = (value or "").strip()
+    if not text:
+        return ""
+
+    lowered = text.lower()
+    if "ncbi.nlm.nih.gov/gene/" in lowered:
+        suffix = text.split("/gene/", 1)[1]
+        return suffix.split("/", 1)[0].strip()
+    if "ncbi.nlm.nih.gov/nuccore/" in lowered:
+        suffix = text.split("/nuccore/", 1)[1]
+        return suffix.split("/", 1)[0].strip()
+    if "ncbi.nlm.nih.gov/" in lowered and "/gene/" not in lowered:
+        return ""
+
+    return text
+
+
+def is_valid_ncbi_nucleotide_accession(value):
+    accession = normalize_ncbi_identifier(value)
+    if not accession:
+        return False
+    if re.fullmatch(r"\d+", accession):
+        return False
+    return bool(re.fullmatch(r"(?i)[A-Z]{1,2}_\d+(?:\.\d+)?", accession))
+
+
+def normalize_search_query(search_query):
+    if search_query is None:
+        return ""
+
+    query = re.sub(r"\s+", " ", str(search_query).strip().replace('"', " "))
+    if not query:
+        return ""
+
+    normalized_identifier = normalize_ncbi_identifier(query)
+    if normalized_identifier and normalized_identifier != query:
+        query = normalized_identifier
+    if "ncbi.nlm.nih.gov/gene/" in query.lower() or re.fullmatch(r"\d+", query):
+        return ""
+
+    match = re.search(r"\(([^()]+)\)", query)
+    if match:
+        candidate = match.group(1).strip()
+        if candidate and re.search(r"[A-Za-z]", candidate):
+            query = candidate
+
+    query = re.sub(r"\s*\([^)]*\)\s*$", "", query).strip()
+    if not query:
+        return ""
+
+    if "THAI_SPECIES_SEARCH_NAMES" in globals():
+        thai_match = THAI_SPECIES_SEARCH_NAMES.get(query.casefold())
+        if thai_match:
+            return thai_match
+
+    return query
+
+
+def _extract_taxonomy_matches(query):
+    normalized = normalize_search_query(query)
+    if not normalized:
+        return []
+
+    terms = [
+        f'"{normalized}"[Scientific Name]',
+        f'"{normalized}"[Common Name]',
+        f'"{normalized}"[All Names]',
+        f'"{normalized}"[Organism]'
+    ]
+
+    matches = []
+    for term in terms:
+        try:
+            with Entrez.esearch(db="taxonomy", term=term, retmax=20) as handle:
+                ids = Entrez.read(handle).get("IdList", [])
+        except (HTTPError, URLError, OSError, ValueError, RuntimeError):
+            continue
+
+        if not ids:
+            continue
+
+        try:
+            with Entrez.efetch(db="taxonomy", id=",".join(ids), retmode="xml") as handle:
+                taxa = Entrez.read(handle)
+        except (HTTPError, URLError, OSError, ValueError, RuntimeError):
+            continue
+
+        for taxon in taxa:
+            scientific_name = (taxon.get("ScientificName") or "").strip()
+            common_name = (taxon.get("CommonName") or "").strip()
+            other_names = taxon.get("OtherNames", {})
+            if isinstance(other_names, dict):
+                common_candidates = other_names.get("CommonName", [])
+                if isinstance(common_candidates, str):
+                    common_candidates = [common_candidates]
+
+                common_name = next(
+                    (name.strip() for name in common_candidates if name and str(name).strip()),
+                    "",
+                )
+
+                if not common_name:
+                    common_name = (other_names.get("GenbankCommonName") or "").strip()
+            matches.append({
+                "scientific_name": scientific_name,
+                "common_name": common_name,
+                "taxon_id": str(taxon.get("TaxId", "")),
+                "raw_query": normalized,
+            })
+
+    return matches
+
+
+def resolve_taxonomy_species_name(query):
+    normalized = normalize_search_query(query)
+    if not normalized:
+        return ""
+
+    matches = _extract_taxonomy_matches(normalized)
+    if not matches:
+        return normalized
+
+    scored = []
+    for match in matches:
+        scientific = match["scientific_name"].casefold()
+        common = (match["common_name"] or "").casefold()
+        raw = normalized.casefold()
+        score = 0
+        if scientific == raw:
+            score += 100
+        elif scientific.startswith(raw):
+            score += 40
+        if common == raw:
+            score += 70
+        elif common.startswith(raw):
+            score += 30
+        scored.append((score, match))
+
+    best_score, best = max(scored, key=lambda item: item[0]) if scored else (0, None)
+    if not best or best_score == 0:
+        return normalized
+
+    return best.get("scientific_name") or normalized
+
+
+def resolve_taxonomy_common_name(scientific_name):
+    normalized = normalize_search_query(scientific_name)
+    if not normalized:
+        return ""
+
+    for match in _extract_taxonomy_matches(normalized):
+        if (match.get("scientific_name") or "").casefold() != normalized.casefold():
+            continue
+
+        common_name = (match.get("common_name") or "").strip()
+        if common_name and common_name.casefold() != normalized.casefold():
+            return common_name
+
+    return ""
+
+
+def build_species_label(scientific_name, common_name=None):
+    scientific_name = (scientific_name or "").strip()
+    if not scientific_name:
+        return (common_name or "").strip()
+
+    preferred_common = (common_name or "").strip()
+    if not preferred_common:
+        preferred_common = resolve_taxonomy_common_name(scientific_name)
+
+    if not preferred_common or preferred_common.casefold() == scientific_name.casefold():
+        return scientific_name
+
+    preferred_common = preferred_common[0].upper() + preferred_common[1:]
+    return f"{preferred_common} ({scientific_name})"
+
+
+def start_ncbi_species_search():
+    st.session_state["ncbi_species_search_loading"] = True
+
+
+def select_all_species():
+    for species_name in species_accessions:
+        st.session_state[f"chk_{species_name}"] = True
+
+
+def feature_is_nd5(feature):
+    return bool(feature) and feature.type in ND5_FEATURE_TYPES and (
+        any(_normalize_label_value(v) in ND5_GENE_ALIASES for v in feature.qualifiers.get("gene", []))
+        or any(_normalize_label_value(v) in ND5_GENE_ALIASES for v in feature.qualifiers.get("product", []))
+        or any(_normalize_label_value(v) in ND5_GENE_ALIASES for v in feature.qualifiers.get("note", []))
+        or any(_normalize_label_value(v) in ND5_GENE_ALIASES for v in feature.qualifiers.get("label", []))
+    )
+
+
+def find_nd5_feature(record):
+    if record is None:
+        return None
+
+    for feature_type in ("CDS", "gene", "misc_feature", "region", "exon", "mat_peptide"):
+        for feature in record.features:
+            if feature.type != feature_type:
+                continue
+            if not feature_is_nd5(feature):
+                continue
+            return feature
+    return None
+
+
+def score_nd5_candidate(record, feature, sequence):
+    if sequence is None:
+        return 0
+
+    score = 0
+    if feature.type == "CDS":
+        score += 50
+    elif feature.type == "gene":
+        score += 25
+
+    description = (record.description or "").lower()
+    if "complete" in description and "mitochond" in description:
+        score += 30
+    elif "mitochond" in description:
+        score += 15
+
+    if record.id.startswith("NC_"):
+        score += 10
+
+    seq_len = len(str(sequence))
+    if 1200 <= seq_len <= 2400:
+        score += 20
+
+    return score
+
+#science names thingy
+GENUS_COMMON_NAMES = {
+    "papio": "Baboon",
+    "macaca": "Macaque",
+    "mandrillus": "Mandrill",
+    "theropithecus": "Gelada",
+    "cercocebus": "Mangabey",
+    "lophocebus": "Mangabey",
+    "rungwecebus": "Mangabey",
+    "cercopithecus": "Guenon",
+    "chlorocebus": "Vervet monkey",
+    "colobus": "Colobus monkey",
+    "piliocolobus": "Red colobus",
+    "trachypithecus": "Langur",
+    "presbytis": "Leaf monkey",
+    "semnopithecus": "Langur",
+    "pygathrix": "Douc langur",
+    "rhinopithecus": "Snub-nosed monkey",
+    "hylobates": "Gibbon",
+    "nomascus": "Crested gibbon",
+    "cebus": "Capuchin",
+    "sapajus": "Capuchin",
+    "saimiri": "Squirrel monkey",
+    "alouatta": "Howler monkey",
+    "ateles": "Spider monkey",
+    "callithrix": "Marmoset",
+    "saguinus": "Tamarin",
+    "aotus": "Owl monkey",
+    "polyprion": "Wreckfish",
+    "acanthistius": "Wirrah",
+    "liparis": "Snailfish",
+    "careproctus": "Snailfish",
+    "oreochromis": "Tilapia",
+    "coptodon": "Tilapia",
+    "astatotilapia": "Cichlid",
+    "oncorhynchus": "Pacific salmon",
+    "squalidus": "Gudgeon",
+    
+}
+SPECIES_COMMON_OVERRIDES = {
+    "polyprion oxygeneios": "Hapuku",
+    "polyprion americanus": "Wreckfish",
+    "acanthistius patachonicus": "Patagonian grouper",
+    "acanthistius pardalotus": "Leopard wirrah",
+}
+def find_fallback_common_name(scientific_name):
+    override = SPECIES_COMMON_OVERRIDES.get(scientific_name.casefold())
+    if override:
+        return override
+    parts = scientific_name.split()
+
+    # 1) Subspecies -> try the parent species (e.g. "Papio hamadryas")
+    if len(parts) > 2:
+        time.sleep(0.35)
+        species_level = " ".join(parts[:2])
+        common = resolve_taxonomy_common_name(species_level)
+        if common:
+            return common[0].upper() + common[1:]
+
+    # 2) Fall back to a genus-level name
+    if parts:
+        genus_name = GENUS_COMMON_NAMES.get(parts[0].casefold())
+        if genus_name:
+            return genus_name
+
+    # 3) Nothing found: keep the scientific name rather than invent one
+    return scientific_name
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_nd5_species(search_query):
+    query = normalize_search_query(search_query)
+    if not query:
+        return []
+
+    resolved_organism = resolve_taxonomy_species_name(query)
+    if not resolved_organism:
+        resolved_organism = query
+    if (
+        re.search(r"[\u0E00-\u0E7F]", query)
+        and resolved_organism.casefold() == query.casefold()
+    ):
+        return []
+
+    term = build_species_search_term(resolved_organism)
+    if not term:
+        term = f'"{resolved_organism}"[Organism] AND mitochondrion[filter]'
+
+    try:
+        with Entrez.esearch(
+            db="nucleotide",
+            term=term,
+            retmax=100,
+            sort="relevance",
+        ) as search_handle:
+            identifiers = Entrez.read(search_handle).get("IdList", [])
+    except (HTTPError, URLError, OSError, ValueError, RuntimeError):
+        return []
+
+    if not identifiers:
+        return []
+
+    candidate_records = []
+    best_by_species = {}
+
+    try:
+        with Entrez.efetch(
+            db="nucleotide",
+            id=",".join(identifiers),
+            rettype="gb",
+            retmode="text",
+        ) as genbank_handle:
+            for record in SeqIO.parse(genbank_handle, "genbank"):
+                nd5_feature = find_nd5_feature(record)
+                if nd5_feature is None:
+                    continue
+
+                sequence = nd5_feature.extract(record.seq)
+                if sequence is None or len(sequence) < 1000:
+                    continue
+
+                seq_text = str(sequence).upper()
+                if not seq_text or not re.fullmatch(r"[ACGTN]+", re.sub(r"\s+", "", seq_text)):
+                    continue
+
+                scientific_name = record.annotations.get("organism", "").strip()
+                if not scientific_name:
+                    continue
+
+                source_features = [
+                    feature for feature in record.features if feature.type == "source"
+                ]
+                source_qualifiers = source_features[0].qualifiers if source_features else {}
+                source_common_name = source_qualifiers.get("common", [""])[0].strip()
+                taxon_id = next(
+                    (
+                        reference.partition(":")[2]
+                        for reference in source_qualifiers.get("db_xref", [])
+                        if reference.startswith("taxon:")
+                    ),
+                    "",
+                )
+
+                record_status = "complete mitochondrial genome" if "complete" in (record.description or "").lower() else "mitochondrial record"
+                nd5_start = int(nd5_feature.location.start) + 1 if hasattr(nd5_feature.location, "start") else None
+                nd5_end = int(nd5_feature.location.end) if hasattr(nd5_feature.location, "end") else None
+                candidate = {
+                    "scientific_name": scientific_name,
+                    "accession": record.id,
+                    "source_common_name": source_common_name,
+                    "taxon_id": taxon_id,
+                    "record_status": record_status,
+                    "sequence": sequence,
+                    "nd5_length": len(sequence),
+                    "nd5_start": nd5_start,
+                    "nd5_end": nd5_end,
+                    "feature_type": nd5_feature.type,
+                    "score": score_nd5_candidate(record, nd5_feature, sequence),
+                }
+                candidate_records.append(candidate)
+    except (ValueError, OSError, HTTPError, URLError, RuntimeError):
+        return []
+
+    if not candidate_records:
+        return []
+
+    for candidate in candidate_records:
+        species_key = _normalized_species_key(candidate["scientific_name"])
+        current = best_by_species.get(species_key)
+        if current is None or candidate["score"] > current["score"]:
+            best_by_species[species_key] = candidate
+
+    ranked_candidates = sorted(
+        best_by_species.values(),
+        key=lambda candidate: (candidate["score"], candidate["nd5_length"]),
+        reverse=True,
+    )
+
+    taxonomy_common_names = {}
+    taxon_ids = list(dict.fromkeys(candidate["taxon_id"] for candidate in ranked_candidates if candidate["taxon_id"]))
+    if taxon_ids:
+        try:
+            with Entrez.efetch(
+                db="taxonomy",
+                id=",".join(taxon_ids),
+                retmode="xml",
+            ) as taxonomy_handle:
+                for taxon in Entrez.read(taxonomy_handle):
+                    other_names = taxon.get("OtherNames", {})
+                    common_names = other_names.get("CommonName", [])
+                    if isinstance(common_names, str):
+                        taxonomy_common_name = common_names
+                    else:
+                        taxonomy_common_name = next(
+                            (name for name in common_names if name),
+                            other_names.get("GenbankCommonName", ""),
+                        )
+                    if not taxonomy_common_name:
+                        taxonomy_common_name = other_names.get("GenbankCommonName", "")
+                    if taxonomy_common_name:
+                        taxonomy_common_names[str(taxon["TaxId"])] = taxonomy_common_name
+        except (HTTPError, URLError, OSError, ValueError, RuntimeError):
+            taxonomy_common_names = {}
+
+    results = []
+    for candidate in ranked_candidates:
+        scientific_name = candidate["scientific_name"]
+        common_name = candidate["source_common_name"] or taxonomy_common_names.get(candidate["taxon_id"], "")
+        used_fallback = False
+        if not common_name or common_name.casefold() == scientific_name.casefold():
+            common_name = find_fallback_common_name(scientific_name)
+            used_fallback = True
+
+        for known_species_name in species_accessions:
+            match = re.search(r"\(([^()]*)\)\s*$", known_species_name)
+            if not match:
+                continue
+            known_scientific_name = match.group(1).strip()
+            if scientific_name.casefold() == known_scientific_name.casefold():
+                common_name = get_short_species_name(known_species_name)
+                used_fallback = False
+                break
+
+        if not common_name:
+            common_name = scientific_name
+        common_name = common_name[0].upper() + common_name[1:]
+
+        results.append({
+            "common_name": common_name,
+            "scientific_name": scientific_name,
+            "accession": candidate["accession"],
+            "record_status": candidate["record_status"],
+            "nd5_length": candidate["nd5_length"],
+            "nd5_start": candidate["nd5_start"],
+            "nd5_end": candidate["nd5_end"],
+            "feature_type": candidate["feature_type"],
+            "is_fallback_name": used_fallback,
+        })
+
+    exact_matches = [
+        result
+        for result in results
+        if (
+            result["common_name"].casefold() == query.casefold()
+            and not result["is_fallback_name"]
+        )
+        or result["scientific_name"].casefold() == resolved_organism.casefold()
+    ]
+    if exact_matches:
+        return exact_matches[:1]
+
+    return results
+
 species_accessions = {
-    # === Hominins ===
     "Human (Homo sapiens)": "NC_012920.1",
     "Neanderthal (Homo neanderthalensis)": "NC_011137.1",
     "Denisovan (Homo sp. Denisova)": "NC_013993.1",
@@ -230,6 +762,63 @@ species_accessions = {
     
 }
 
+if "custom_species_accessions" not in st.session_state:
+    st.session_state["custom_species_accessions"] = {}
+species_accessions.update(st.session_state["custom_species_accessions"])
+
+
+def get_short_species_name(species_full_label):
+    """Remove a trailing parenthesized scientific name, if present."""
+    return re.sub(r"\s*\([^)]*\)\s*$", "", species_full_label).strip()
+
+
+def make_unique_short_name(full_name, existing_names):
+    short_name = get_short_species_name(full_name)
+    if short_name not in existing_names:
+        return short_name
+    if full_name not in existing_names:
+        return full_name
+    accession = species_accessions.get(full_name, "custom")
+    return f"{full_name} [{accession}]"
+
+PRIMATE_TAXON_PREFIXES = (
+    "homo",
+    "pan",
+    "gorilla",
+    "pongo",
+    "hylobates",
+    "macaca",
+    "chlorocebus",
+    "nasalis",
+    "colobus",
+)
+
+
+def is_valid_primate_comparison_species(scientific_name):
+    scientific_name = (scientific_name or "").strip()
+    if not scientific_name:
+        return False
+
+    normalized = _normalized_species_key(scientific_name)
+    return any(
+        normalized == prefix or normalized.startswith(f"{prefix} ")
+        for prefix in PRIMATE_TAXON_PREFIXES
+    )
+
+
+def is_tree_eligible_species(species_label):
+    label = (species_label or "").strip()
+    if not label:
+        return False
+
+    scientific_match = re.search(r"\(([^()]+)\)\s*$", label)
+    if scientific_match:
+        candidate = scientific_match.group(1)
+        return is_valid_primate_comparison_species(candidate)
+
+    return is_valid_primate_comparison_species(label)
+
+
 SPECIES_TH = {
     "Human": "มนุษย์",
     "Neanderthal": "มนุษย์นีแอนเดอร์ธัล",
@@ -252,7 +841,346 @@ SPECIES_TH = {
     "Green Monkey": "ลิงเขียว",
     "Proboscis Monkey": "ลิงจมูกยาว",
     "Black-and-White Colobus Monkeys": "ลิงโคโลบัสขาวดำ",
+    #extra animals    
+    "Monkey" : "ลิง",
+    "Baboon": "ลิงบาบูน",
+    "Doguera baboon": "ลิงบาบูนโดเกรา",
+    "Gray-shanked douc": "ค่างห้าสีขาเทา",
+    "Arunachal macaque": "ลิงมาแคคอรุณาจัล",
+    "Indochinese lutung": "ค่างลูตุงอินโดจีน",
+    "Highland mangabey": "ลิงแมงกาเบย์ที่ราบสูง",
+    # === Old World monkeys (Africa) ===
+    "Mandrill": "แมนดริล",
+    "Drill": "ดริล",
+    "Olive Baboon": "ลิงบาบูนมะกอก",
+    "Hamadryas Baboon": "ลิงบาบูนฮามาดริอัส",
+    "Gelada": "เจลาดา",
+    "Sooty Mangabey": "ลิงแมงกาเบย์ดำ",
+    "Patas Monkey": "ลิงพาทาส",
+    "Vervet Monkey": "ลิงเวอร์เวต",
+    "Diana Monkey": "ลิงไดอานา",
+    "Red Colobus": "ลิงโคโลบัสแดง",
+
+    # === Old World monkeys (Asia) ===
+    "Crab-eating Macaque": "ลิงแสม",
+    "Pig-tailed Macaque": "ลิงกัง",
+    "Stump-tailed Macaque": "ลิงเสน",
+    "Japanese Macaque": "ลิงมาแคคญี่ปุ่น",
+    "Golden Snub-nosed Monkey": "ลิงจมูกเชิดสีทอง",
+    "Douc Langur": "ค่างห้าสี",
+    "Dusky Leaf Monkey": "ค่างแว่น",
+
+    # === Lesser apes (extra) ===
+    "White-handed Gibbon": "ชะนีมือขาว",
+
+    # === New World monkeys ===
+    "Capuchin": "ลิงคาปูชิน",
+    "Squirrel Monkey": "ลิงกระรอก",
+    "Howler Monkey": "ลิงฮาวเลอร์",
+    "Spider Monkey": "ลิงแมงมุม",
+    "Woolly Monkey": "ลิงวูลลี",
+    "Owl Monkey": "ลิงนกฮูก",
+    "Titi Monkey": "ลิงติติ",
+    "Common Marmoset": "ลิงมาร์โมเซ็ต",
+    "Cotton-top Tamarin": "ลิงทามารินหัวขาว",
+    "Golden Lion Tamarin": "ลิงทามารินสิงโตทอง",
+
+    # === Prosimians (not true monkeys, but often grouped with them) ===
+    "Ring-tailed Lemur": "ลีเมอร์หางวง",
+    "Slow Loris": "ลิงลม",
+    "Tarsier": "ตาร์เซียร์",
+
+    # === Random animals === #
+    "Gudgeon": "ปลากัด",
+    "cichlid" : "ปลาหมอสี",
+    "Hapuku": "ปลาฮาปูกุ",
+    "Wreckfish": "ปลาสโตนเบส",
+    "Patagonian grouper": "ปลากรูเปอร์ปาตาโกเนีย",
+    "Leopard wirrah": "ปลาเวอร์ราห์ลายเสือ",
+    "Nile tilapia": "ปลานิล",
+    "Tilapia": "ปลาหมอเทศ",
+    "Redbreast tilapia": "ปลานิลอกแดง",
+    "Rufigi tilapia": "ปลานิลรูฟิจิ",
+    "Cherry salmon": "ปลาแซลมอนเชอร์รี",
+    "Salmon": "ปลาแซลมอน",
+    "Western wirrah": "ปลาเวอร์ราห์ตะวันตก",
+    "Eastern wirrah": "ปลาเวอร์ราห์ตะวันออก",
+    "Wirrah": "ปลาเวอร์ราห์",
+    "Peruvian seabass": "ปลาซีแบสเปรู",
+    "Scalyjaw koester": "ปลาโคสเตอร์ขากรรไกรเกล็ด",
+    "Yellowbanded perch": "ปลาเพิร์ชแถบเหลือง",
+    "Sea tadpole": "ปลาลูกอ๊อดทะเล",
+    "Striped seasnail": "ปลาหอยทากทะเลลาย",
+    "Variegated snailfish": "ปลาหอยทากลายด่าง",
+    "Gelatinous snailfish": "ปลาหอยทากวุ้น",
+    "Snailfish": "ปลาหอยทาก",
+    "Fish" : "ปลา",
+    "Blue whale": "วาฬสีน้ำเงิน",
+    "Whale": "วาฬ",
+    "Humpback whale": "วาฬหลังค่อม",
+    "Sperm whale": "วาฬหัวทุย",
+    "Orca": "วาฬเพชฌฆาต",
+    "Beluga whale": "วาฬเบลูก้า",
+    "Sea lion": "สิงโตทะเล",
+    "Walrus": "วอลรัส",
+    "Sea horse": "ม้าน้ำ",
+    "Bluefin tuna": "ปลาทูน่าครีบน้ำเงิน",
+    "Yellowfin tuna": "ปลาทูน่าครีบเหลือง",
+    "Shark" : "ฉลาม",
+    "White shark": "ฉลามขาว",
+    "Whale shark": "ฉลามวาฬ",
+    "Hammerhead shark": "ฉลามหัวค้อน",
+    "Tiger shark": "ฉลามเสือ",
+    "Dog": "สุนัข",
+    "Cat": "แมว",
+    "Horse": "ม้า",
+    "Pig" : "หมู",
+    "Cow": "วัว",
+    "Snake" : "งู",
+    "Lizard" : "จิ้งจก",
+    "Tiger" : "เสือ",
+    "Amoy tiger" : "เสือโคร่งจีนใต้",
+    "Catfish": "ปลาดุก",
+    "Crab": "ปู",
+    "Shrimp": "กุ้ง",
+    "Squid": "หมึก",
+    "Tuna": "ปลาทูน่า",
+    "Gray wolf": "หมาป่าสีเทา",
+    "Red fox": "สุนัขจิ้งจอกแดง",
+    "Wild boar": "หมูป่า",
+    "Goat": "แพะ",
+    "Sheep": "แกะ",
+    "Donkey": "ลา",
+    "Rabbit": "กระต่าย",
+    "European rabbit": "กระต่ายยุโรป",
+    "Rat" : "หนูท่อ",
+    "Brown rat": "หนูสีน้ำตาล",
+    "Mouse" : "หนู",
+    "House mouse": "หนูบ้าน",
+    "House mice": "หนูบ้าน",
+    "Golden hamster": "แฮมสเตอร์ทอง",
+    "Guinea pig": "หนูตะเภา",
+    "European hedgehog": "เม่นยุโรป",
+    "Little brown bat": "ค้างคาวสีน้ำตาลเล็ก",
+    "Common vampire bat": "ค้างคาวแวมไพร์ธรรมดา",
+    "Red deer": "กวางแดง",
+    "Moose": "กวางมูส",
+    "Reindeer": "กวางเรนเดียร์",
+    "Wild yak": "จามรีป่า",
+    "American bison": "ไบซันอเมริกัน",
+    "African elephant": "ช้างแอฟริกา",
+    "Asian elephant": "ช้างเอเชีย",
+    "White rhinoceros": "แรดขาว",
+    "Black rhinoceros": "แรดดำ",
+    "Plains zebra": "ม้าลายทุ่ง",
+    "Common hippopotamus": "ฮิปโปโปเตมัส",
+    "Wild horse": "ม้าป่า",
+    "Arctic fox": "สุนัขจิ้งจอกอาร์กติก",
+    "Polar bear": "หมีขั้วโลก",
+    "Brown bear": "หมีสีน้ำตาล",
+    "American black bear": "หมีดำอเมริกัน",
+    "Giant panda": "แพนด้ายักษ์",
+    "Red panda": "แพนด้าแดง",
+    "Chicken": "ไก่",
+    "Wild turkey": "ไก่งวงป่า",
+    "Common ostrich": "นกกระจอกเทศ",
+    "Emperor penguin": "เพนกวินจักรพรรดิ",
+    "Bald eagle": "นกอินทรีหัวขาว",
+    "Golden eagle": "นกอินทรีทอง",
+    "Owl" : "นกฮูก",
+    "Barn owl": "นกแสก",
+    "Raven": "อีกา / กา",
+    "Pigeon": "นกพิราบ",
+    "Turtle": "เต่า",
+    "Turtose": "เต่าบก",
+    "Sea turtle": "เต่าทะเล",
+    "Loggerhead sea turtle": "เต่าหัวฆ้อน",
+    "Crocodile": "จระเข้",
+    "Komodo dragon": "มังกรโคโมโด",
+    "Green iguana": "อีกัวนาเขียว",
+    "Toad": "คางคก",
+    "Axolotl": "แอกโซลอเติล",
+    "Atlantic salmon": "ปลาแซลมอนแอตแลนติก",
+    "Carp": "ปลาคาร์ป",
+    "Clownfish": "ปลาการ์ตูน",
+    "Fin whale": "วาฬฟิน",
+    "Bottlenose dolphin": "โลมาปากขวด",
+    "Harbor seal": "แมวน้ำท่าเรือ",
+    "Sea otter": "นากทะเล",
+    "Octopus": "หมึกยักษ์/หมึกสาย",
+    "Colossal squid": "หมึกโคลอสซัล",
+    "Cuttlefish": "หมึกกระดอง",
+    "Lobster": "กุ้งมังกร",
+    "Blue crab": "ปูม้า",
+    "Honey bee": "ผึ้งน้ำผึ้ง",
+    "Monarch butterfly": "ผีเสื้อจักรพรรดิ",
+    "Common housefly": "แมลงวันบ้าน",
+    "Seven-spotted ladybird": "เต่าทองเจ็ดจุด",
+    "Praying mantis": "ตั๊กแตนตำข้าว",
+    "Grasshopper": "ตั๊กแตน",
+    "Emperor dragonfly": "แมลงปอบ้านจักรพรรดิ",
+    "Elephant" : "ช้าง",
+    "Giraffe" : "ยีราฟ",
+    "Zebra" : "ม้าลาย",
+    "Hippopotamus" : "ฮิปโปโปเตมัส",
+    "Rhino" : "แรด",
+    "Cheetah" : "เสือชีต้า",
+    "Leopard" : "เสือดาว",
+    "Lion" : "สิงโต",
+    "Jaguar" : "เสือจากัวร์",
+    "Mosquito" : "ยุง",
+    #plant vs zombie
+    "Rice": "ข้าว",
+    "Maize": "ข้าวโพด",
+    "Wheat": "ข้าวสาลี",
+    "Barley": "ข้าวบาร์เลย์",
+    "Sorghum": "ข้าวฟ่าง",
+    "Sugarcane": "อ้อย",
+    "Banana": "กล้วย",
+    "Coconut": "มะพร้าว",
+    "Oil palm": "ปาล์มน้ำมัน",
+    "Date palm": "อินทผลัม",
+    "Apple": "แอปเปิล",
+    "Apple tree": "แอปเปิล",
+    "Pear": "แพร์",
+    "Peach": "พีช",
+    "Cherry": "เชอร์รี",
+    "Plum": "พลัม",
+    "Grape": "องุ่น",
+    "Strawberry": "สตรอว์เบอร์รี",
+    "Tomato": "มะเขือเทศ",
+    "Potato": "มันฝรั่ง",
+    "Sweet potato": "มันเทศ",
+    "Cassava": "มันสำปะหลัง",
+    "Peanut": "ถั่วลิสง",
+    "Common bean": "ถั่วแขก",
+    "Green pea": "ถั่วลันเตา",
+    "Chickpea": "ถั่วลูกไก่",
+    "Carrot": "แครอท",
+    "Radish": "หัวไชเท้า",
+    "Onion": "หอมหัวใหญ่",
+    "Garlic": "กระเทียม",
+    "Cabbage": "กะหล่ำปลี",
+    "Broccoli": "บรอกโคลี",
+    "Cauliflower": "กะหล่ำดอก",
+    "Lettuce": "ผักกาดหอม",
+    "Spinach": "ผักโขม",
+    "Water spinach": "ผักบุ้ง",
+    "Cucumber": "แตงกวา",
+    "Pumpkin": "ฟักทอง",
+    "Watermelon": "แตงโม",
+    "Papaya": "มะละกอ",
+    "Mango": "มะม่วง",
+    "Guava": "ฝรั่ง",
+    "Avocado": "อะโวคาโด",
+    "Durian": "ทุเรียน",
+    "Rambutan": "เงาะ",
+    "Longan": "ลำไย",
+    "Lychee": "ลิ้นจี่",
+    "Jackfruit": "ขนุน",
+    "Pineapple": "สับปะรด",
+    "Lemon": "เลมอน",
+    "Orange": "ส้ม",
+    "Coffee": "กาแฟ",
+    "Cacao": "โกโก้ / ต้นโกโก้",
+    "Tea plant": "ชา",
+    "Arabidopsis": "อะราบิดอปซิส",
+    "Tobacco": "ยาสูบ",
+    "Cotton": "ฝ้าย",
+    "Sunflower": "ทานตะวัน / ดอกทานตะวัน",
+    "Soybean": "ถั่วเหลือง",
+    "Rose": "กุหลาบ / ดอกกุหลาบ",
+    "Nelumbo nucifera": "บัวหลวง",
+    "Lotus": "บัวหลวง",
+    "Indian lotus": "บัวหลวง",
+    "Water lily": "บัวน้ำ",
+    "Orchid": "กล้วยไม้ / ต้นกล้วยไม้",
+    "Bamboo": "ไผ่ / ต้นไผ่",
+    "Oak": "โอ๊ก / ต้นโอ๊ก",
+    "Pine": "สน / ต้นสน",
+    "Spruce": "สนสปรูซ / ต้นสนสปรูซ",
+    "Fir": "สนเฟอร์",
+    "Cedar": "ซีดาร์",
+    "Maple": "เมเปิล / ต้นเมเปิล",
+    "Birch": "เบิร์ช / ต้นเบิร์ช",
+    "Eucalyptus": "ยูคาลิปตัส / ต้นยูคาลิปตัส",
+    "Acacia": "อะคาเซีย / ต้นอะคาเซีย",
+    "Neem": "สะเดา",
+    "Teak": "สัก",
+    "Rubber tree": "ยางพารา",
+    "Flame tree": "หางนกยูงฝรั่ง",
 }
+
+SPECIES_TH_CASEFOLD = {
+    name.casefold(): translated_name
+    for name, translated_name in SPECIES_TH.items()
+}
+
+SPECIES_TH_ENGLISH_CASEFOLD = {}
+for english_name, thai_name in SPECIES_TH.items():
+    SPECIES_TH_ENGLISH_CASEFOLD.setdefault(thai_name.casefold(), english_name)
+    for thai_alias in re.split(r"\s*/\s*", thai_name):
+        if thai_alias:
+            SPECIES_TH_ENGLISH_CASEFOLD.setdefault(thai_alias.casefold(), english_name)
+
+
+def translate_common_species_name(species_name, selected_language):
+    if species_name is None:
+        return ""
+
+    normalized_name = str(species_name).strip()
+    normalized_name = re.sub(r"\s*\([^)]*\)\s*$", "", normalized_name).strip()
+    normalized_name = normalized_name.casefold()
+    if normalized_name.startswith("domestic "):
+        normalized_name = normalized_name[len("domestic "):]
+
+    translated_name = SPECIES_TH_CASEFOLD.get(normalized_name)
+    canonical_name = normalized_name
+    if not translated_name:
+        english_name = SPECIES_TH_ENGLISH_CASEFOLD.get(normalized_name)
+        if english_name:
+            canonical_name = english_name.casefold()
+            translated_name = SPECIES_TH[english_name]
+
+    if not translated_name:
+        singular_candidates = []
+        if normalized_name.endswith("ies"):
+            singular_candidates.append(f"{normalized_name[:-3]}y")
+        if normalized_name.endswith("es"):
+            singular_candidates.append(normalized_name[:-2])
+        if normalized_name.endswith("s"):
+            singular_candidates.append(normalized_name[:-1])
+
+        for candidate in singular_candidates:
+            translated_name = SPECIES_TH_CASEFOLD.get(candidate)
+            if translated_name:
+                canonical_name = candidate
+                break
+
+    if not translated_name and " " not in normalized_name and "/" not in normalized_name:
+        name_parts = re.split(r"[\s/]+", normalized_name)
+        if name_parts:
+            genus_candidate = name_parts[0]
+            translated_name = SPECIES_TH_CASEFOLD.get(genus_candidate)
+            if translated_name:
+                canonical_name = genus_candidate
+
+    if not translated_name:
+        return species_name
+
+    if selected_language == "ภาษาไทย":
+        return translated_name
+
+    return next(
+        name for name in SPECIES_TH
+        if name.casefold() == canonical_name
+    )
+
+THAI_SPECIES_SEARCH_NAMES = {}
+for english_name, thai_names in SPECIES_TH.items():
+    for thai_name in re.split(r"\s*/\s*", thai_names):
+        if thai_name:
+            THAI_SPECIES_SEARCH_NAMES.setdefault(thai_name.casefold(), english_name)
 
 
 # ========== LANGUAGE SUPPORT ==========
@@ -260,105 +1188,174 @@ LANGS = {
     "ภาษาไทย": {
         # ===== Header =====
         "title": "ตัวสำรวจสายวิวัฒนาการ ND5",
-        "subtitle": "เปรียบเทียบ ND5 ระหว่างสายพันธุ์ : แผนภูมิวิวัฒนาการ และตารางความคล้ายคลึงของลำดับดีเอ็นเอ",
+        "subtitle": "เปรียบเทียบลำดับนิวคลีโอไทด์ของยีน ND5 ในไมโทคอนเดรียระหว่างสิ่งมีชีวิต: แผนภูมิวิวัฒนาการและตารางความคล้ายคลึงของลำดับ",
 
         # ===== Controls =====
-        "select_species": "กรุณาเลือกสายพันธุ์ตัวอย่าง (อย่างน้อย 2 ชนิด)",
-        "choose_options": "เลือกสายพันธุ์",
-        "available": "สายพันธุ์ทั้งหมด",
-        "selected": "สายพันธุ์ที่เลือก",
+        "select_species": "กรุณาเลือกสิ่งมีชีวิตตัวอย่าง (อย่างน้อย 2 ชนิด)",
+        "choose_options": "เลือกสิ่งมีชีวิต",
+        "available": "สิ่งมีชีวิตทั้งหมด",
+        "selected": "สิ่งมีชีวิตที่เลือก",
         "fetch": "ดึงข้อมูล",
+        "select_all": "เลือกทั้งหมด",
+        "add_species": "เพิ่มสิ่งมีชีวิตของคุณเอง",
+        "search_species": "ค้นหาสิ่งมีชีวิตจาก NCBI",
+        "search_placeholder": "ชื่อสามัญ ชื่อวิทยาศาสตร์ หรือชื่อภาษาไทย",
+        "search_button": "ค้นหา",
+        "searching": "กำลังค้นหาข้อมูล...",
+        "validating_accession": "กำลังตรวจสอบข้อมูล...",
+        "search_results": "ผลการค้นหา",
+        "mitochondrial_genome": "จีโนมไมโทคอนเดรียที่มีการระบุยีน ND5",
+        "no_search_results": "ไม่พบข้อมูล",
+        "thai_search_no_results": "ไม่พบข้อมูล ND5 ที่ตรงกับคำค้นหาภาษาไทยนี้ กรุณาใช้ชื่อสามัญภาษาอังกฤษหรือชื่อวิทยาศาสตร์ ขออภัยในความไม่สะดวก",
+        "search_failed": "ค้นหา NCBI ไม่สำเร็จ กรุณาลองอีกครั้ง",
+        "search_required": "กรุณากรอกชื่อสามัญหรือชื่อวิทยาศาสตร์",
+        "add_selected_species": "เพิ่มสิ่งมีชีวิตที่เลือก",
+        "select_search_results": "เลือกสิ่งมีชีวิตที่ต้องการเพิ่ม",
+        "no_species_selected": "กรุณาเลือกอย่างน้อยหนึ่งชนิด",
+        "advanced_accession": "ขั้นสูง: กรอก NCBI Accession ของจีโนมไมโทคอนเดรีย",
+        "advanced_accession_help": "ใช้ NCBI nucleotide/GenBank accession ของจีโนมไมโทคอนเดรียเท่านั้น ไม่ใช่ Gene ID หรือ Gene FASTA URL",
+        "accession_number": "หมายเลข NCBI nucleotide accession",
+        "accession_example": "เช่น NC_012920.1",
+        "accession_required": "กรุณาระบุหมายเลข NCBI Accession",
+        "species_added_named": "เพิ่มแล้ว: {name}",
+        "add_species_button": "เพิ่มสิ่งมีชีวิต",
+        "species_added": "เพิ่มสิ่งมีชีวิตแล้ว เลือกได้จากหมวดสิ่งมีชีวิตของคุณ",
+        "invalid_accession": "ไม่พบข้อมูลยีน ND5 ใน accession นี้",
+        "species_exists": "สิ่งมีชีวิตนี้มีอยู่ในรายการแล้ว",
+        "need_two_valid": "ต้องมีลำดับ ND5 ที่ใช้งานได้อย่างน้อย 2 ลำดับ",
+        "open_blast": "เปิด NCBI BLAST",
 
         # ===== Info =====
-        "length": "ความยาว ND5 (คู่เบส)",
+        "length": "ความยาวลำดับ ND5 (คู่เบส)",
         "preview": "ดูตัวอย่างลำดับเบส",
         "workflow_title": "ขั้นตอนการใช้งาน",
-        "workflow_step1": "เลือกอย่างน้อย 2 สายพันธุ์ ที่อยากนำมาเปรียบเทียบจากแถบด้านล่าง",
+        "workflow_step1": "เลือกสิ่งมีชีวิตอย่างน้อย 2 ชนิดที่ต้องการนำมาเปรียบเทียบจากแถบด้านล่าง",
         "workflow_step2": "กดปุ่มดึงข้อมูล",
-        "workflow_step3": "ดูตารางความคล้ายคลึงของลำดับดีเอ็นเอ และแท็บวิวัฒนาการด้านล่าง",
-        "fetch_help": "ค้นหาสปีชีส์โดยชื่อ แล้วเลือกอย่างน้อยสองชนิด",
-        "control_info": "เลือกสายพันธุ์ที่ต้องการแล้วกดดึงข้อมูล เพื่อดึงข้อมูลจาก NCBI",
+        "workflow_step3": "ดูตารางความคล้ายคลึงของลำดับ ND5 และแผนภูมิวิวัฒนาการด้านล่าง",
+        "workflow_respond" : "หากท่านได้ใช้งานเว็บแอปพลิเคชันเรียบร้อยแล้วและมีข้อเสนอแนะหรือคำติชมใด ๆ กรุณาตอบแบบฟอร์ม: https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
+        "nd5_note": "หมายเหตุ: ND5 เป็นยีนที่อยู่ในจีโนมไมโทคอนเดรีย โปรแกรมจะสกัดลำดับนิวคลีโอไทด์ของยีน ND5 จากข้อมูลไมโทคอนเดรียใน NCBI เพื่อนำมาเปรียบเทียบระหว่างสิ่งมีชีวิต",
+        "fetch_help": "ค้นหาสิ่งมีชีวิตตามชื่อ แล้วเลือกอย่างน้อยสองชนิดเพื่อเปรียบเทียบ",
+        "control_info": "เลือกสิ่งมีชีวิตที่ต้องการแล้วกดดึงข้อมูล เพื่อดึงข้อมูล ND5 จาก NCBI",
 
         # ===== Tabs =====
         "results": "ผลลัพธ์",
-        "tree": "วิวัฒนาการ",
+        "tree": "แผนภูมิวิวัฒนาการ",
+
         # ===== Outputs =====
-        "identity": "ตารางความคล้ายคลึงของลำดับดีเอ็นเอ (%)",
-        "phylo_tree": "แผนภูมิวิวัฒนาการ (ND5)",
+        "identity": "ตารางความคล้ายคลึงของลำดับนิวคลีโอไทด์ของ ND5 (%)",
+        "phylo_tree": "แผนภูมิวิวัฒนาการจากลำดับ ND5",
 
         # ===== States =====
-        "spinner": "กำลังดึงข้อมูล...",
+        "spinner": "กำลังดึงข้อมูล ND5...",
         "no_results": "กรุณาดึงข้อมูล ND5 ก่อนเพื่อดูผลลัพธ์",
-        "no_tree": "กรุณาดึงข้อมูล ND5 ก่อนเพื่อดูผลลัพธ์",
+        "no_tree": "กรุณาดึงข้อมูล ND5 ก่อนเพื่อสร้างแผนภูมิวิวัฒนาการ",
 
         # ===== Messages =====
-        "missing_nd5": "⚠️ สายพันธุ์ต่อไปนี้ไม่มีข้อมูล ND5 ในฐานข้อมูล NCBI:",
+        "missing_nd5": "⚠️ สิ่งมีชีวิตต่อไปนี้ไม่พบข้อมูล ND5 ในฐานข้อมูล NCBI:",
 
         # ===== Expanders =====
+        "tree_description": "แผนภูมินี้แสดงความสัมพันธ์ทางวิวัฒนาการที่ประมาณจากลำดับนิวคลีโอไทด์ของยีน ND5 ในไมโทคอนเดรีย สิ่งมีชีวิตที่อยู่ใกล้กันในโครงสร้างต้นไม้และมีบรรพบุรุษร่วมล่าสุดเดียวกันมีความสัมพันธ์ทางวิวัฒนาการใกล้ชิดกันมากกว่า ส่วนความยาวกิ่งแสดงความแตกต่างของลำดับ ND5 โดยทั่วไปกิ่งที่ยาวกว่าหมายถึงมีการเปลี่ยนแปลงของลำดับมากกว่า",
 
-        "tree_description": "แผนภาพนี้แสดงความสัมพันธ์ทางวิวัฒนาระหว่างสายพันธุ์ตามลำดับ DNA ND5 สายพันธุ์ที่เชื่อมต่อกันดีโดยกิ่งที่สั้นกว่านั้นมีความสัมพันธุ์ที่ใกล้เคียงกัน ซึ่งหมายว่า DNA มีความคล้ายคลึงมาก ระยะห่างที่ยาวขึ้นระหว่างกิ่งน้อยต่อบ่งชี้ถึงความแตกต่างทางพันธุ์มากขึ้น ตัวเลขบนเส้นแสดงภาวะห่างของระยะห่างทางพันธุ์สาภียน (สีเขียว = ใกล้เคียง, สีแดง = ห่างกันมาก)",
-        "branch_length_note": "ความยาวกิ่งสะท้อนความแตกต่างของลำดับ ND5 โดยถ้าความยาวกิ่งระหว่างสายพันธุ์ไม่ต้างจากกันมาก หมายถึงสายพันธุ์นั้นๆมึความใกล้เคียงกันทางวิวัฒนาการ และความยาวกิ่งระหว่างสายพันธุ์กอยู่ห่างจากกัน หมายถึงสายพันธุ์นั้นๆมึระยะห่างทางวิวัฒนาการ",
+        "branch_length_note": "ความยาวกิ่งแสดงระดับการเปลี่ยนแปลงของลำดับ DNA ยีน ND5 โดยกิ่งยิ่งสั้นแสดงว่ามีการเปลี่ยนแปลงน้อย และกิ่งยิ่งยาวแสดงว่ามีการเปลี่ยนแปลงมาก ทั้งนี้ ความใกล้ชิดทางวิวัฒนาการต้องพิจารณาจากโครงสร้างการแตกแขนงและบรรพบุรุษร่วมด้วย ไม่ใช่ความยาวกิ่งเพียงอย่างเดียว \n\nหมายเหตุ: แผนภูมินี้แสดงความสัมพันธ์จากยีน ND5 ในไมโทคอนเดรียเพียงยีนเดียว จึงเป็นเพียงการประมาณความสัมพันธ์ทางวิวัฒนาการ ไม่สามารถใช้ยืนยันความใกล้ชิดทางวิวัฒนาการโดยรวมของสิ่งมีชีวิตได้",
+
+        "tree_filter_note": "สิ่งมีชีวิตที่เพิ่มเองจะยังสามารถดูผลการเปรียบเทียบได้ แต่จะไม่ถูกนำไปใช้ในแผนภูมิวิวัฒนาการหลัก หากต้องการให้แสดงในแผนภูมิ กรุณาเลือกสิ่งมีชีวิตจากรายการที่มีอยู่แล้ว",
+
         "branch_color_note": "",
         "branch_number_note": "",
 
-        "taxa_axis": "สายพันธุ์",
+        "taxa_axis": "สิ่งมีชีวิต",
         "branch_axis": "ความยาวกิ่ง",
 
         "download_tree": "ดาวน์โหลดแผนภูมิวิวัฒนาการ (PNG)",
         "download_nd5": "ดาวน์โหลดลำดับ ND5 (FASTA)",
-        "species" : "สายพันธุ์"
+        "species": "สิ่งมีชีวิต"
     },
 
     "English": {
         # ===== Header =====
         "title": "ND5 Phylogenetic Explorer",
-        "subtitle": "Compare ND5 across species – Phylogenetic tree + DNA Sequence Similarity Matrix",
+        "subtitle": "Compare mitochondrial ND5 nucleotide sequences across species – Phylogenetic Tree + Sequence Similarity Matrix",
 
         # ===== Controls =====
-        "select_species": "Please select species (min 2)",
+        "select_species": "Please select species (minimum 2)",
         "choose_options": "Choose species",
         "available": "Available species",
         "selected": "Selected",
         "fetch": "Fetch",
+        "select_all": "Select all",
+        "add_species": "Add your own species",
+        "search_species": "Search NCBI for a species",
+        "search_placeholder": "Common, scientific, or Thai name",
+        "search_button": "Search",
+        "searching": "Searching mitochondrial records for annotated ND5...",
+        "validating_accession": "Validating ND5 record...",
+        "search_results": "Search results",
+        "mitochondrial_genome": "Mitochondrial genome with annotated ND5",
+        "no_search_results": "No mitochondrial genomes with annotated ND5 were found.",
+        "thai_search_no_results": "No ND5 records matched that Thai term. Try an English common name or scientific name.",
+        "search_failed": "NCBI search failed. Please try again.",
+        "search_required": "Enter a common or scientific name.",
+        "add_selected_species": "Add selected species",
+        "select_search_results": "Select species to add",
+        "no_species_selected": "Select at least one species.",
+        "advanced_accession": "Advanced: Enter mitochondrial NCBI accession",
+        "advanced_accession_help": "Use a mitochondrial nucleotide/GenBank accession only; not a Gene ID or Gene FASTA URL.",
+        "accession_number": "NCBI mitochondrial nucleotide accession",
+        "accession_example": "e.g. NC_012920.1",
+        "accession_required": "Please enter an NCBI accession number.",
+        "species_added_named": "Added: {name}",
+        "add_species_button": "Add species",
+        "species_added": "Species added. Select them from the Your species group.",
+        "invalid_accession": "No ND5 annotation was found for that accession.",
+        "species_exists": "This species is already available.",
+        "need_two_valid": "At least two valid ND5 sequences are required.",
+        "open_blast": "Open NCBI BLAST",
 
         # ===== Info =====
-        "length": "ND5 length (Base pairs)",
-        "preview": "Preview sequences",
+        "length": "ND5 sequence length (base pairs)",
+        "preview": "Preview ND5 sequences",
         "workflow_title": "Quick workflow",
         "workflow_step1": "Select at least two species.",
-        "workflow_step2": "Click Fetch to load ND5 data.",
-        "workflow_step3": "View the DNA Sequence Similarity Matrix and Phylogenetic tab.",
-        "fetch_help": "Search species by name and pick at least two for comparison.",
-        "control_info": "Use the list to choose species, then fetch ND5 sequences from NCBI.",
+        "workflow_step2": "Click Fetch to retrieve ND5 data.",
+        "workflow_step3": "View the ND5 Sequence Similarity Matrix and Phylogenetic Tree below.",
+        "workflow_respond" : "If you have used this web application and have any feedback or suggestions, please fill out the form: https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
+        "nd5_note": "Note: ND5 is a gene located in the mitochondrial genome. The program extracts the ND5 nucleotide sequence from mitochondrial records in NCBI and compares it across species.",
+        "fetch_help": "Search species by name and select at least two for comparison.",
+        "control_info": "Select species, then click Fetch to retrieve ND5 data from NCBI.",
 
         # ===== Tabs =====
         "results": "Results",
-        "tree": "Phylogenetic",
+        "tree": "Phylogenetic Tree",
+
         # ===== Outputs =====
-        "identity": "DNA Sequence Similarity Matrix (%)",
-        "phylo_tree": "Phylogenetic Tree (ND5)",
+        "identity": "ND5 Nucleotide Sequence Similarity Matrix (%)",
+        "phylo_tree": "Phylogenetic Tree from ND5 Sequences",
 
         # ===== States =====
-        "spinner": "Fetching data...",
-        "no_results": "Fetch ND5 to see results.",
-        "no_tree": "Fetch ND5 to generate tree.",
+        "spinner": "Fetching ND5 data...",
+        "no_results": "Fetch ND5 data to see results.",
+        "no_tree": "Fetch ND5 data to generate the phylogenetic tree.",
 
         # ===== Messages =====
         "missing_nd5": "The following species do not have ND5 data in NCBI:",
 
         # ===== Expanders =====
-        "tree_description": "This diagram shows the evolutionary relationships between species based on their ND5 DNA sequences. Species that are connected by shorter branches are more closely related, meaning their DNA is more similar. Longer distances between branches indicate greater genetic differences. The numbers on the lines represent the relative genetic distance between species (green branches = shorter, red branches = longer).",
-        "branch_length_note": "Branch length reflects relative ND5 sequence difference — shorter means more similar, longer means more different.",
+        "tree_description": "This phylogenetic tree shows evolutionary relationships estimated from mitochondrial ND5 nucleotide sequences. Species that share a more recent common node are interpreted as more closely related in this ND5-based tree. Branch length represents estimated sequence change: longer branches generally indicate greater ND5 sequence divergence.",
+
+        "branch_length_note": "Branch length reflects the degree of ND5 sequence variation. Shorter branches indicate fewer sequence changes, while longer branches indicate more changes. Evolutionary relatedness should be interpreted using tree topology, shared common ancestry, and branch lengths together.\n\nCaution: This tree is an estimate based solely on the mitochondrial ND5 gene. It cannot establish overall evolutionary relationships or replace analyses based on multiple genes or whole genomes.",
+
+        "tree_filter_note": "Custom-added taxa remain available for sequence comparison results but are excluded from the main phylogenetic tree. To include a taxon in the main tree, select a species from the supported main-species list. ",
+
         "branch_color_note": "",
         "branch_number_note": "",
 
-        "taxa_axis": "taxa",
-        "branch_axis": "branch length",
+        "taxa_axis": "Species",
+        "branch_axis": "Branch length",
 
         "download_tree": "Download phylogenetic tree (PNG)",
         "download_nd5": "Download ND5 sequences (FASTA)",
 
-        "species" : "species"
+        "species": "Species"
     }
 }
 
@@ -367,23 +1364,35 @@ LANGS = {
 
 T = LANGS[language]
 
-# map full accession names to display labels and keep a short-name lookup
-species_short_to_full = {}
+# map unique selector options to full names, keeping labels presentation-only
+species_option_to_full = {}
+species_full_to_option = {}
+used_species_options = set()
 
 for full_name in species_accessions:
-    short_name = re.sub(r"\s*\(.*\)$", "", full_name)
-    species_short_to_full[short_name] = full_name
+    option_name = make_unique_short_name(full_name, used_species_options)
+    used_species_options.add(option_name)
+    species_option_to_full[option_name] = full_name
+    species_full_to_option[full_name] = option_name
 
-if language == "ภาษาไทย":
-    species_display = {
-        full_name: SPECIES_TH.get(re.sub(r"\s*\(.*\)$", "", full_name), short_name)
-        for full_name, short_name in ((full_name, re.sub(r"\s*\(.*\)$", "", full_name)) for full_name in species_accessions)
-    }
-else:
-    species_display = {
-        full_name: re.sub(r"\s*\(.*\)$", "", full_name)
-        for full_name in species_accessions
-    }
+species_display = {}
+used_display_names = set()
+for full_name in species_accessions:
+    short_name = get_short_species_name(full_name)
+    display_name = translate_common_species_name(short_name, language)
+
+    display_key = display_name.casefold()
+
+    if display_key in used_display_names:
+        display_name = full_name
+        display_key = display_name.casefold()
+
+    if display_key in used_display_names:
+        display_name = f"{full_name} [{species_accessions[full_name]}]"
+        display_key = display_name.casefold()
+
+    used_display_names.add(display_key)
+    species_display[full_name] = display_name
 
 
 # DEBUG: show missing keys early
@@ -417,8 +1426,11 @@ st.markdown(
       <strong style="font-size:13px;color:{THEME['TEXT']};">{T['workflow_title']}</strong>
       <div style="font-size:13px;color:{THEME['TEXT_MUTED']}; margin-top:0.5rem; line-height:1.5;">
         • {T['workflow_step1']}<br>
-        • {T['workflow_step2']}
+        • {T['workflow_step2']}<br>
+        • {T['workflow_step3']}<br>
+        • {T['workflow_respond']}
       </div>
+            <p style="font-size:12px;color:{THEME['TEXT_MUTED']}; margin:0.5rem 0 0; line-height:1.5;">{T['nd5_note']}</p>
     </div>
     """,
     unsafe_allow_html=True,
@@ -434,15 +1446,15 @@ with st.container():
     with controls_col:
 
         CATEGORIES = {
-            "Hominins" if language == "English" else "กลุ่มสายพันธุ์มนุษย์": [
+            "Hominins" if language == "English" else "กลุ่มมนุษย์": [
                 "Human", "Neanderthal", "Denisovan",
             ],
 
-            "Closest relatives to human" if language == "English" else "ญาติใกล้ชิดมนุษย์": [
+            "Closest relatives to human" if language == "English" else "ลิงสายพันธุ์ที่ใกล้ชิดกับมนุษย์มากที่สุด": [
                 "Chimpanzee", "Bonobo",
             ],
 
-            "Great apes" if language == "English" else "ลิงใหญ่": [
+            "Great apes" if language == "English" else "ลิงไม่มีหางกลุ่มใหญ่": [
                 "Eastern Gorilla", "Western Gorilla",
             ],
 
@@ -450,7 +1462,7 @@ with st.container():
                 "Bornean Orangutan", "Sumatran Orangutan",
             ],
 
-            "Lesser apes" if language == "English" else "ลิงเล็ก": [
+            "Lesser apes" if language == "English" else "ลิงไม่มีหางกลุ่มเล็ก": [
                 "Common Gibbon",
             ],
 
@@ -463,35 +1475,423 @@ with st.container():
             ],
         }
 
+        if st.session_state["custom_species_accessions"]:
+            CATEGORIES[
+                "Your species" if language == "English" else "สายพันธุ์ของคุณ"
+            ] = [
+                species_full_to_option[name]
+                for name in st.session_state["custom_species_accessions"]
+                if name in species_full_to_option
+            ]
+
         st.markdown(f"**{T['select_species']}**")
 
-        selected_short_names = []
+        selected_species = []
 
         with st.form(key="species_form"):
 
             for category, members in CATEGORIES.items():
                 with st.expander(category, expanded=False):
 
-                    for short_name in members:
-                        full_name = species_short_to_full.get(short_name)
+                    for option_name in members:
+                        full_name = species_option_to_full.get(option_name)
                         if not full_name:
                             continue
 
-                        label = species_display[full_name]
-
-                        # unique key per checkbox
-                        key = f"chk_{short_name}"
+                        label = species_display.get(full_name, option_name)
+                        key = f"chk_{full_name}"
 
                         if st.checkbox(label, key=key):
-                            selected_short_names.append(short_name)
+                            selected_species.append(full_name)
 
-            fetch_clicked = st.form_submit_button(T["fetch"])
+            fetch_col, select_all_col = st.columns(2)
+            with fetch_col:
+                fetch_clicked = st.form_submit_button(T["fetch"])
+            with select_all_col:
+                st.form_submit_button(
+                    T["select_all"],
+                    on_click=select_all_species,
+                )
 
-        selected_species = [
-            species_short_to_full[short_name]
-            for short_name in selected_short_names
-            if short_name in species_short_to_full
-        ]
+        if st.session_state.pop("custom_species_added_message", False):
+            st.success(T["species_added"])
+
+        if custom_species_error := st.session_state.pop("custom_species_error", None):
+            st.warning(T[custom_species_error])
+
+        with st.expander(T["add_species"], expanded=True):
+
+            st.markdown(f"**🔎 {T['search_species']}**")
+
+            search_species_clicked = st.session_state.get(
+                "ncbi_species_search_loading", False
+            )
+
+            if not search_species_clicked:
+                with st.form(key="ncbi_species_search_form"):
+                    st.text_input(
+                        T["search_placeholder"],
+                        key="ncbi_species_query",
+                    )
+
+                    search_species_clicked = st.form_submit_button(
+                        T["search_button"],
+                        on_click=start_ncbi_species_search,
+                    )
+
+            if search_species_clicked:
+                st.session_state.pop("ncbi_species_search_results", None)
+                st.session_state.pop("ncbi_species_search_error", None)
+                species_query = st.session_state.get("ncbi_species_query", "")
+
+                if not species_query.strip():
+                    st.session_state["ncbi_species_search_error"] = "search_required"
+
+                else:
+                    query = species_query.strip()
+                    is_thai_query = bool(re.search(r"[\u0E00-\u0E7F]", query))
+                    english_query = THAI_SPECIES_SEARCH_NAMES.get(
+                        query.casefold(), query
+                    )
+
+                    st.session_state["ncbi_species_search_unmapped_thai"] = (
+                        is_thai_query and english_query == query
+                    )
+                    try:
+                        with st.spinner(T["searching"]):
+                            st.session_state["ncbi_species_search_results"] = (
+                                search_nd5_species(english_query)
+                            )
+
+                    except (
+                        HTTPError,
+                        URLError,
+                        OSError,
+                        ValueError,
+                        RuntimeError,
+                    ):
+                        st.session_state["ncbi_species_search_error"] = "search_failed"
+
+                st.session_state["ncbi_species_search_loading"] = False
+                st.rerun()
+
+            # ===== SEARCH ERROR =====
+            if search_error := st.session_state.get(
+                "ncbi_species_search_error"
+            ):
+                st.warning(T[search_error])
+
+            # ===== SEARCH RESULTS =====
+            search_results = st.session_state.get(
+                "ncbi_species_search_results",
+                []
+            )
+
+            if search_results:
+
+                st.markdown(f"**{T['search_results']}**")
+
+                search_query = st.session_state.get("ncbi_species_query", "").strip()
+                thai_query_override = (
+                    search_query if bool(re.search(r"[\u0E00-\u0E7F]", search_query)) else ""
+                )
+
+                selected_results = []
+
+                with st.form(key="ncbi_species_results_form"):
+
+                    for result in search_results:
+                        result_common_name = (result.get("common_name") or "").strip()
+                        result_label = translate_common_species_name(result_common_name, language)
+
+                        if thai_query_override:
+                            english_aliases = {
+                                (result_common_name or "").casefold(),
+                                (result.get("scientific_name") or "").casefold(),
+                            }
+                            if search_query.casefold() in english_aliases or (
+                                THAI_SPECIES_SEARCH_NAMES.get(search_query.casefold())
+                                and THAI_SPECIES_SEARCH_NAMES[search_query.casefold()].casefold()
+                                == (result_common_name or "").casefold()
+                            ):
+                                result_label = search_query
+
+                        if st.checkbox(
+                            result_label,
+                            key=f"ncbi_result_{result['accession']}",
+                        ):
+                            selected_results.append(result)
+
+                        detail_bits = [
+                            result["scientific_name"],
+                            result.get("record_status", T["mitochondrial_genome"]),
+                            f"{result.get('nd5_length', 0)} bp",
+                            result["accession"],
+                        ]
+                        st.caption(" · ".join(detail_bits))
+
+                    add_selected_clicked = st.form_submit_button(
+                        T["add_selected_species"]
+                    )
+
+                # ===== ADD SELECTED SPECIES =====
+                if add_selected_clicked:
+
+                    if selected_results:
+
+                        added_species = False
+
+                        # Existing accessions
+                        known_accessions = set(
+                            species_accessions.values()
+                        )
+
+                        # Custom accessions already added
+                        known_accessions.update(
+                            st.session_state.get(
+                                "custom_species_accessions",
+                                {}
+                            ).values()
+                        )
+
+                        # Existing scientific taxa
+                        known_taxa = set()
+
+                        for known_name in species_accessions:
+
+                            # Example:
+                            # Chimpanzee (Pan troglodytes)
+                            #              ↓
+                            # Pan troglodytes
+                            taxon_match = re.search(
+                                r"\(([^()]+)\)\s*$",
+                                known_name,
+                            )
+
+                            if taxon_match:
+                                known_taxa.add(
+                                    _normalized_species_key(
+                                        taxon_match.group(1)
+                                    )
+                                )
+
+                        # Custom species taxa
+                        for custom_name in st.session_state.get(
+                            "custom_species_accessions",
+                            {}
+                        ):
+
+                            taxon_match = re.search(
+                                r"\(([^()]+)\)\s*$",
+                                custom_name,
+                            )
+
+                            if taxon_match:
+                                known_taxa.add(
+                                    _normalized_species_key(
+                                        taxon_match.group(1)
+                                    )
+                                )
+
+                        # ===== PROCESS SELECTED RESULTS =====
+                        for result in selected_results:
+
+                            result_accession = (
+                                result["accession"].strip()
+                            )
+
+                            result_scientific_name = (
+                                result["scientific_name"].strip()
+                            )
+
+                            search_query = st.session_state.get("ncbi_species_query", "").strip()
+                            thai_query_override = (
+                                search_query if bool(re.search(r"[\u0E00-\u0E7F]", search_query)) else ""
+                            )
+
+                            taxon_key = _normalized_species_key(
+                                result_scientific_name
+                            )
+
+                            # Skip duplicate accession or species
+                            if (
+                                result_accession in known_accessions
+                                or taxon_key in known_taxa
+                            ):
+                                continue
+
+                            result_common_name = (
+                                result["common_name"].strip()
+                            )
+
+                            if not result_common_name:
+                                result_common_name = (
+                                    result_scientific_name
+                                )
+
+                            if thai_query_override:
+                                result_common_name = thai_query_override
+
+                            # Create:
+                            # Common name (Scientific name)
+                            if (
+                                result_scientific_name
+                                and result_scientific_name.casefold()
+                                != result_common_name.casefold()
+                            ):
+                                custom_full_name = (
+                                    f"{result_common_name} "
+                                    f"({result_scientific_name})"
+                                )
+                            else:
+                                custom_full_name = (
+                                    result_common_name
+                                )
+
+                            # Prevent duplicate name
+                            if custom_full_name in species_accessions:
+                                continue
+
+                            if custom_full_name in st.session_state.get(
+                                "custom_species_accessions",
+                                {}
+                            ):
+                                continue
+
+                            # Add species
+                            st.session_state[
+                                "custom_species_accessions"
+                            ][custom_full_name] = result_accession
+
+                            known_accessions.add(
+                                result_accession
+                            )
+
+                            known_taxa.add(
+                                taxon_key
+                            )
+
+                            added_species = True
+
+                        if added_species:
+
+                            st.session_state[
+                                "custom_species_added_message"
+                            ] = True
+
+                            st.session_state.pop(
+                                "ncbi_species_search_results",
+                                None,
+                            )
+
+                            st.rerun()
+
+                        else:
+                            st.warning(
+                                T["species_exists"]
+                            )
+
+                    else:
+                        st.warning(
+                            T["no_species_selected"]
+                        )
+
+            elif "ncbi_species_search_results" in st.session_state:
+
+                no_results_message = (
+                    T["thai_search_no_results"]
+                    if st.session_state.get("ncbi_species_search_unmapped_thai")
+                    else T["no_search_results"]
+                )
+                st.info(no_results_message)
+
+            # ==================================================
+            # ADVANCED ACCESSION
+            # ==================================================
+
+            with st.expander(
+                T["advanced_accession"],
+                expanded=False,
+            ):
+
+                st.caption(
+                    T["advanced_accession_help"]
+                )
+
+                with st.form(
+                    key="advanced_accession_form",
+                    clear_on_submit=True,
+                    border=False,
+                ):
+
+                    advanced_accession = st.text_input(
+                        T["accession_number"],
+                        placeholder=T["accession_example"],
+                    )
+
+                    advanced_add_clicked = st.form_submit_button(
+                        T["add_species_button"]
+                    )
+
+                if advanced_add_clicked:
+
+                    accession = advanced_accession.strip()
+
+                    if not accession:
+
+                        st.warning(
+                            T["accession_required"]
+                        )
+
+                    else:
+
+                        accession = normalize_ncbi_identifier(accession)
+                        if not is_valid_ncbi_nucleotide_accession(accession):
+                            st.warning(T["invalid_accession"])
+                        else:
+                            known_accessions = set(
+                                species_accessions.values()
+                            )
+                            known_accessions.update(
+                                st.session_state.get(
+                                    "custom_species_accessions",
+                                    {}
+                                ).values()
+                            )
+
+                            if accession in known_accessions:
+                                st.warning(T["species_exists"])
+                            else:
+                                try:
+                                    with Entrez.efetch(
+                                        db="nucleotide",
+                                        id=accession,
+                                        rettype="gb",
+                                        retmode="text",
+                                    ) as accession_handle:
+                                        accession_record = SeqIO.read(accession_handle, "genbank")
+
+                                    nd5_feature = find_nd5_feature(accession_record)
+                                    if nd5_feature is None:
+                                        raise ValueError("No ND5 feature in accession")
+
+                                    nd5_sequence = nd5_feature.extract(accession_record.seq)
+                                    if nd5_sequence is None or len(nd5_sequence) < 200:
+                                        raise ValueError("ND5 sequence is too short")
+
+                                    scientific_name = accession_record.annotations.get("organism", "").strip() or accession
+                                    species_name = build_species_label(scientific_name)
+
+                                except (ValueError, OSError, HTTPError, URLError, RuntimeError):
+                                    st.warning(T["invalid_accession"])
+                                else:
+                                    st.session_state[
+                                        "custom_species_accessions"
+                                    ][species_name] = accession
+                                    st.session_state[
+                                        "custom_species_added_message"
+                                    ] = True
+                                    st.rerun()
 
     # ===== RIGHT: info panel =====
     with info_col:
@@ -517,55 +1917,89 @@ with st.container():
         # ========== CACHING FOR FETCH ==========
 @st.cache_data(show_spinner=False)
 def extract_nd5_cached(accession):
-    def feature_is_nd5(feature):
-        gene = feature.qualifiers.get("gene", [""])[0].lower().strip()
-        qualifiers = " ".join(
-            " ".join(values) for values in feature.qualifiers.values()
-        ).lower()
-
-        if gene in ["nd5", "nad5", "mt-nd5", "mtnd5", "nadh5"]:
-            return True
-
-        return any(
-            term in qualifiers for term in [
-                "nad5",
-                "nd5",
-                "nadh5",
-                "nadh dehydrogenase subunit 5",
-                "subunit 5"
-            ]
-        )
+    accession = accession.strip()
+    if not accession:
+        return None
 
     try:
-        handle = Entrez.efetch(
+        with Entrez.efetch(
             db="nucleotide",
             id=accession,
             rettype="gb",
             retmode="text"
+        ) as nd5_record_handle:
+            record = SeqIO.read(nd5_record_handle, "genbank")
+
+        nd5_feature = find_nd5_feature(record)
+        if nd5_feature is None:
+            return None
+
+        nd5_sequence = nd5_feature.extract(record.seq)
+        if nd5_sequence is None or len(nd5_sequence) < 200:
+            return None
+
+        seq_text = str(nd5_sequence).upper()
+        if not re.fullmatch(r"[ACGTN]+", re.sub(r"\s+", "", seq_text)):
+            return None
+
+        return nd5_sequence
+
+    except (ValueError, OSError, HTTPError, URLError, RuntimeError) as error:
+        print(f"ND5 extraction failed for {accession}: {error}")
+        return None
+
+
+def accession_is_valid_nd5(accession):
+    normalized = normalize_ncbi_identifier(accession)
+    if not normalized or not is_valid_ncbi_nucleotide_accession(normalized):
+        return False
+    return extract_nd5_cached(normalized) is not None
+
+
+if advanced_species_pending := st.session_state.pop(
+    "advanced_species_add_pending", None
+):
+    advanced_accession_to_add = advanced_species_pending["accession"].strip()
+    advanced_species_label = advanced_species_pending["name"]
+    known_accessions = {
+        accession.strip().casefold()
+        for accession in species_accessions.values()
+    }
+    known_accessions.update(
+        accession.strip().casefold()
+        for accession in st.session_state["custom_species_accessions"].values()
+    )
+
+    if not advanced_accession_to_add:
+        st.session_state["custom_species_error"] = "invalid_accession"
+    elif advanced_accession_to_add.casefold() in known_accessions:
+        st.session_state["custom_species_error"] = "species_exists"
+    elif not accession_is_valid_nd5(advanced_accession_to_add):
+        st.session_state["custom_species_error"] = "invalid_accession"
+    else:
+        if not advanced_species_label:
+            try:
+                with Entrez.efetch(
+                    db="nucleotide",
+                    id=advanced_accession_to_add,
+                    rettype="gb",
+                    retmode="text",
+                ) as taxonomy_handle:
+                    advanced_record = SeqIO.read(taxonomy_handle, "genbank")
+                advanced_species_label = advanced_record.annotations.get(
+                    "organism", ""
+                ).strip()
+            except (ValueError, OSError, HTTPError, URLError, RuntimeError):
+                advanced_species_label = ""
+
+        if not advanced_species_label:
+            advanced_species_label = f"Species {advanced_accession_to_add}"
+
+        st.session_state["custom_species_accessions"][advanced_species_label] = (
+            advanced_accession_to_add
         )
-        record = SeqIO.read(handle, "genbank")
-        handle.close()
-
-        for feature in record.features:
-            if feature.type == "CDS" and feature_is_nd5(feature):
-                return feature.extract(record.seq)
-
-        # ── fallback: try gene features too (some records skip CDS) ──
-        for feature in record.features:
-            if feature.type == "gene" and feature_is_nd5(feature):
-                return feature.extract(record.seq)
-
-        # ── fallback: search broader feature types for ND5 annotation ──
-        for feature in record.features:
-            if feature.type in {"misc_feature", "region", "exon", "mat_peptide", "rRNA", "tRNA", "source"} and feature_is_nd5(feature):
-                return feature.extract(record.seq)
-
-        return None
-
-    except (ValueError, IOError, HTTPError, URLError) as error:
-        print(error)  # or st.error(error) for debugging
-        return None
-
+        st.session_state["custom_species_added_message"] = True
+        st.rerun()
 
 
 @st.cache_data(show_spinner=False)
@@ -594,8 +2028,16 @@ def build_nd5_fasta_download(accessions, species_names):
 
 # ========== HELPERS ==========
 def percent_identity(seq1, seq2):
+    aligner = PairwiseAligner()
+    aligner.mode = "global"
+    aligner.match_score = 2
+    aligner.mismatch_score = -1
+    aligner.open_gap_score = -5
+    aligner.extend_gap_score = -0.5
+    alignment = aligner.align(str(seq1), str(seq2))[0]
+
     matches, valid = 0, 0
-    for base1, base2 in zip(seq1, seq2):
+    for base1, base2 in zip(str(alignment[0]), str(alignment[1])):
         if base1 == "-" or base2 == "-":
             continue
         valid += 1
@@ -604,9 +2046,7 @@ def percent_identity(seq1, seq2):
     return round(matches / valid * 100, 2) if valid > 0 else 0.0
 
 def translate_species(species_name, selected_language):
-    if selected_language == "ภาษาไทย":
-        return SPECIES_TH.get(species_name, species_name)
-    return species_name
+    return translate_common_species_name(species_name, selected_language)
 
 
 def cell_color(cell_value):
@@ -631,11 +2071,15 @@ def calc_gc(sequence):
 
 # ========== PROCESS: FETCH ND5 ==========
 if fetch_clicked:
+    eligible_species = [
+        eng_name for eng_name in selected_species if is_tree_eligible_species(eng_name)
+    ]
+
     if len(selected_species) < 2:
         st.warning(T["select_species"])
     else:
-        nd5_seqs = {}
-        missing_species = []   # 👈 เพิ่ม
+        full_nd5_seqs = {}
+        missing_species = []
 
         for eng_name in selected_species:
             acc = species_accessions[eng_name]
@@ -643,65 +2087,91 @@ if fetch_clicked:
 
             if seq is None:
                 missing_species.append(species_display.get(eng_name, eng_name))
-
                 continue
 
             display_name = species_display.get(eng_name, eng_name)
-            nd5_seqs[display_name] = seq
+            full_nd5_seqs[display_name] = seq
 
-        nd5_lengths = {k: len(v) for k, v in nd5_seqs.items()}
-        raw_nd5_seqs = nd5_seqs.copy()
-                    # ===== FORCE SAME ND5 LENGTH =====
-        
-        if nd5_seqs:
-            max_len = max(len(seq) for seq in nd5_seqs.values())
-            for k in nd5_seqs:
-                nd5_seqs[k] = nd5_seqs[k] + "-" * (max_len - len(nd5_seqs[k]))
+        if len(eligible_species) != len(selected_species):
+            st.info(T["tree_filter_note"])
 
-        st.session_state["nd5_lengths"] = nd5_lengths
-        st.session_state["raw_nd5_seqs"] = raw_nd5_seqs
-        st.session_state["valid_species"] = list(nd5_seqs.keys())
-        st.session_state["nd5_seqs"] = nd5_seqs
-        
-        if missing_species:
-            st.warning(
-                f"{T['missing_nd5']}\n\n"
-                + ", ".join(missing_species)
+        if len(full_nd5_seqs) < 2:
+            st.warning(T["need_two_valid"])
+            st.session_state.pop("identity_df", None)
+            st.session_state.pop("tree", None)
+            st.session_state.pop("avg_identity", None)
+            st.session_state.pop("nd5_seqs", None)
+            st.session_state.pop("raw_nd5_seqs", None)
+            st.session_state.pop("nd5_lengths", None)
+            st.session_state.pop("valid_species", None)
+        else:
+            nd5_lengths = {k: len(v) for k, v in full_nd5_seqs.items()}
+            st.session_state["nd5_lengths"] = nd5_lengths
+            st.session_state["raw_nd5_seqs"] = full_nd5_seqs.copy()
+            st.session_state["valid_species"] = list(full_nd5_seqs.keys())
+            st.session_state["nd5_seqs"] = full_nd5_seqs
+
+            st.session_state["identity_df"] = pd.DataFrame(
+                [[
+                    100.0 if i == j else percent_identity(full_nd5_seqs[name_a], full_nd5_seqs[name_b])
+                    for j, name_b in enumerate(full_nd5_seqs.keys())
+                ] for i, name_a in enumerate(full_nd5_seqs.keys())],
+                index=list(full_nd5_seqs.keys()),
+                columns=list(full_nd5_seqs.keys()),
             )
-        # AUTO-COMPUTE SIMILARITY MATRIX
-        names = list(nd5_seqs.keys())
-        matrix = []
-        for i, name_a in enumerate(names):
-            row = []
-            for j, name_b in enumerate(names):
-                row.append(100.0 if i == j else percent_identity(nd5_seqs[name_a], nd5_seqs[name_b]))
-            matrix.append(row)
 
-        st.session_state["identity_df"] = pd.DataFrame(
-            matrix, index=names, columns=names
-        )
+            if missing_species:
+                st.warning(
+                    f"{T['missing_nd5']}\n\n"
+                    + ", ".join(missing_species)
+                )
 
-        records = [
-            SeqRecord(Seq(str(seq)), id=name, description="")
-            for name, seq in nd5_seqs.items()
-        ]
+            mask = ~np.eye(len(full_nd5_seqs), dtype=bool)
+            avg_identity = st.session_state["identity_df"].values[mask].mean()
+            st.session_state["avg_identity"] = round(avg_identity, 1)
 
-        alignment = MultipleSeqAlignment(records)
+            if len(eligible_species) >= 2:
+                tree_nd5_seqs = {
+                    name: seq for name, seq in full_nd5_seqs.items()
+                    if any(
+                        selected_label == name
+                        for selected_label in [species_display.get(item, item) for item in eligible_species]
+                    )
+                }
 
-        calculator = DistanceCalculator("identity")
-        dm = calculator.get_distance(alignment)
-        constructor = DistanceTreeConstructor()
-        tree = constructor.nj(dm)
-        tree.ladderize()
+                if len(tree_nd5_seqs) >= 2:
+                    tree_names = list(tree_nd5_seqs.keys())
+                    tree_identity_matrix = []
+                    tree_distance_rows = []
 
-        for clade in tree.find_clades():
-            if clade.name and clade.name.startswith("Inner"):
-                clade.name = None
+                    for row_index, name_a in enumerate(tree_names):
+                        identity_row = []
+                        distance_row = []
+                        for column_index, name_b in enumerate(tree_names):
+                            identity = (
+                                100.0
+                                if row_index == column_index
+                                else percent_identity(tree_nd5_seqs[name_a], tree_nd5_seqs[name_b])
+                            )
+                            identity_row.append(identity)
+                            if column_index <= row_index:
+                                distance_row.append(1.0 - identity / 100.0)
+                        tree_identity_matrix.append(identity_row)
+                        tree_distance_rows.append(distance_row)
 
-        st.session_state["tree"] = tree
-        mask = ~np.eye(len(nd5_seqs), dtype=bool)
-        avg_identity = st.session_state["identity_df"].values[mask].mean()
-        st.session_state["avg_identity"] = round(avg_identity, 1)
+                    distance_matrix = DistanceMatrix(tree_names, tree_distance_rows)
+                    tree = DistanceTreeConstructor().nj(distance_matrix)
+                    tree.ladderize()
+
+                    for clade in tree.find_clades():
+                        if clade.name and clade.name.startswith("Inner"):
+                            clade.name = None
+
+                    st.session_state["tree"] = tree
+                else:
+                    st.session_state.pop("tree", None)
+            else:
+                st.session_state.pop("tree", None)
 
 # ========== SHOW ND5 LENGTHS (compact) ==========
 if "nd5_seqs" in st.session_state:
@@ -807,15 +2277,9 @@ with tab_results:
             translate_species(c, language) for c in df_display.columns
         ]
 
-        bounds = [0, 70, 85, 95, 98, 100]
-        colors = [
-            "#d73027",
-            "#fc8d59",
-            "#fee08b",
-            "#91cf60",
-            "#1a9850",
-        ]
-
+        bounds = [75, 82, 88, 93, 97, 100]
+        colors = ["#d73027", "#fc8d59", "#fee08b", "#91cf60", "#1a9850"]
+        
         cmap = mcolors.ListedColormap(colors)
         norm = mcolors.BoundaryNorm(bounds, cmap.N)
 
@@ -876,7 +2340,7 @@ with tab_results:
             st.caption(
                 "Select two species below to compare their ND5 similarity score."
                 if language == "English"
-                else "เลือกสปีชีส์สองชนิดเพื่อเปรียบเทียบค่าความคล้ายคลึงของ ND5"
+                else "เลือกสปีชีส์สองชนิดเพื่อเปรียบเทียบความคล้ายคลึงของ ND5"
             )
 
             all_names = list(st.session_state["nd5_seqs"].keys())
@@ -897,7 +2361,7 @@ with tab_results:
                 )
 
             with st.expander(
-                "🔍 Pairwise Detail" if language == "English" else "🔍 รายละเอียดคู่สปีชีส์",
+                "Detail" if language == "English" else "รายละเอียด",
                 expanded=True
             ):
                 if species_a == species_b:
@@ -910,40 +2374,55 @@ with tab_results:
                     if language == "English":
                         if score == 100:
                             delta_label = "Identical"
-                            delta_desc = "No sequence differences"
+                            delta_desc = "No differences in the analyzed sequence."
+                        elif score >= 98:
+                            delta_label = "Nearly identical"
+                            delta_desc = "Minimal differences in the analyzed sequence."
                         elif score >= 95:
                             delta_label = "Highly similar"
-                            delta_desc = "Very closely related"
-                        elif score >= 80:
+                            delta_desc = "Very closely related based on sequence similarity."
+                        elif score >= 85:
                             delta_label = "Moderately similar"
-                            delta_desc = "Some evolutionary divergence"
+                            delta_desc = "Shows some sequence divergence."
+                        elif score >= 70:
+                            delta_label = "Low similarity"
+                            delta_desc = "Noticeable divergence between species."
                         else:
                             delta_label = "Divergent"
-                            delta_desc = "Distant evolutionary relationship"
+                            delta_desc = "Shows substantial sequence divergence."
+
                     else:
                         if score == 100:
                             delta_label = "เหมือนกันทุกประการ"
-                            delta_desc = "ไม่มีความแตกต่างในลำดับ"
+                            delta_desc = "ไม่มีความแตกต่างในลำดับที่วิเคราะห์"
+                        elif score >= 98:
+                            delta_label = "แทบจะเหมือนกัน"
+                            delta_desc = "มีความแตกต่างกันน้อยมาก"
                         elif score >= 95:
-                            delta_label = "คล้ายคลึงมาก"
-                            delta_desc = "มีความสัมพันธ์ใกล้ชิดมาก"
-                        elif score >= 80:
-                            delta_label = "คล้ายคลึงปานกลาง"
-                            delta_desc = "มีความแตกต่างทางวิวัฒนาการบางส่วน"
+                            delta_label = "ใกล้เคียงมาก"
+                            delta_desc = "มีความใกล้เคียงกันของลำดับสูง"
+                        elif score >= 85:
+                            delta_label = "ใกล้เคียงกันในระดับปานกลาง"
+                            delta_desc = "พบความแตกต่างของลำดับบางส่วน"
+                        elif score >= 70:
+                            delta_label = "ใกล้เคียงในระดับต่ำ"
+                            delta_desc = "การแยกกันของสายพันธุ์ที่ชัดเจน"
                         else:
-                            delta_label = "แตกต่าง"
-                            delta_desc = "มีความสัมพันธ์ทางวิวัฒนาการที่ห่างไกล"
-
+                            delta_label = "แตกต่างกันอย่างมาก"
+                            delta_desc = "พบความแตกต่างของลำดับในระดับสูง"
                     # Determine color based on similarity
                     # 100% = Dark Green, 95-99% = Green, 80-94% = Orange, <80% = Red
-                    if score == 100:
-                        color_hex = "#165423"  # Dark Green
+                    
+                    if score >= 98:
+                        color_hex = "#165423" 
                     elif score >= 95:
-                        color_hex = "#238636"  # Green
-                    elif score >= 80:
-                        color_hex = "#f97316"  # Orange
+                        color_hex = "#238636" 
+                    elif score >= 85:
+                        color_hex = "#ffb700" 
+                    elif score >= 70:
+                        color_hex = "#fc8d59"  
                     else:
-                        color_hex = "#dc2626"  # Red
+                        color_hex = "#dc2626"  
 
                     # Custom metric with exact colors
                     st.markdown(f"""
@@ -1004,6 +2483,9 @@ with tab_tree:
     if tree is None:
         st.info(T["no_tree"])
     else:
+        for terminal in tree.get_terminals():
+            terminal.name = translate_species(terminal.name, language)
+
         lengths = [
             clade.branch_length
             for clade in tree.find_clades()
@@ -1092,7 +2574,7 @@ with tab_tree:
         fig.subplots_adjust(left=0.04, right=0.98, top=0.95, bottom=0.08)
         st.pyplot(fig, width = "stretch")
         st.caption(T["branch_length_note"])
-
+        
         buf = BytesIO()
         fig.savefig(
             buf,
@@ -1107,6 +2589,6 @@ with tab_tree:
             st.download_button(
                 T["download_tree"],
                 data=buf.getvalue(),
-                file_name="nd5_phylogenetic_tree.png",
+                file_name="ND5_phylogenetic_tree.png",
                 mime="image/png"
             )
