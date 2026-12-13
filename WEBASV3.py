@@ -1,3 +1,4 @@
+import html
 import matplotlib
 matplotlib.use("Agg")
 import re
@@ -1187,8 +1188,8 @@ for english_name, thai_names in SPECIES_TH.items():
 LANGS = {
     "ภาษาไทย": {
         # ===== Header =====
-        "title": "ตัวสำรวจสายวิวัฒนาการ ND5",
-        "subtitle": "เปรียบเทียบลำดับนิวคลีโอไทด์ของยีน ND5 ในไมโทคอนเดรียระหว่างสิ่งมีชีวิต: แผนภูมิวิวัฒนาการและตารางความคล้ายคลึงของลำดับ",
+        "title": "การถอดรหัสดีเอ็นเอของมนุษย์ด้วยชีวสารสนเทศ",
+        "subtitle": "เปรียบเทียบลำดับนิวคลีโอไทด์ของยีน ND5 ในไมโทคอนเดรียระหว่างสิ่งมีชีวิต ตารางความคล้ายคลึงของลำดับและแผนภูมิวิวัฒนาการ",
 
         # ===== Controls =====
         "select_species": "กรุณาเลือกสิ่งมีชีวิตตัวอย่าง (อย่างน้อย 2 ชนิด)",
@@ -2111,13 +2112,22 @@ if fetch_clicked:
             st.session_state["valid_species"] = list(full_nd5_seqs.keys())
             st.session_state["nd5_seqs"] = full_nd5_seqs
 
+            species_names = list(full_nd5_seqs)
+            identity_values = np.eye(len(species_names), dtype=float) * 100.0
+            for row_index, name_a in enumerate(species_names):
+                for column_index in range(row_index + 1, len(species_names)):
+                    name_b = species_names[column_index]
+                    identity = percent_identity(
+                        full_nd5_seqs[name_a],
+                        full_nd5_seqs[name_b],
+                    )
+                    identity_values[row_index, column_index] = identity
+                    identity_values[column_index, row_index] = identity
+
             st.session_state["identity_df"] = pd.DataFrame(
-                [[
-                    100.0 if i == j else percent_identity(full_nd5_seqs[name_a], full_nd5_seqs[name_b])
-                    for j, name_b in enumerate(full_nd5_seqs.keys())
-                ] for i, name_a in enumerate(full_nd5_seqs.keys())],
-                index=list(full_nd5_seqs.keys()),
-                columns=list(full_nd5_seqs.keys()),
+                identity_values,
+                index=species_names,
+                columns=species_names,
             )
 
             if missing_species:
@@ -2141,23 +2151,17 @@ if fetch_clicked:
 
                 if len(tree_nd5_seqs) >= 2:
                     tree_names = list(tree_nd5_seqs.keys())
-                    tree_identity_matrix = []
-                    tree_distance_rows = []
-
-                    for row_index, name_a in enumerate(tree_names):
-                        identity_row = []
-                        distance_row = []
-                        for column_index, name_b in enumerate(tree_names):
-                            identity = (
-                                100.0
-                                if row_index == column_index
-                                else percent_identity(tree_nd5_seqs[name_a], tree_nd5_seqs[name_b])
-                            )
-                            identity_row.append(identity)
-                            if column_index <= row_index:
-                                distance_row.append(1.0 - identity / 100.0)
-                        tree_identity_matrix.append(identity_row)
-                        tree_distance_rows.append(distance_row)
+                    tree_identity_values = st.session_state["identity_df"].loc[
+                        tree_names,
+                        tree_names,
+                    ].to_numpy(dtype=float)
+                    tree_distance_rows = [
+                        [
+                            1.0 - tree_identity_values[row_index, column_index] / 100.0
+                            for column_index in range(row_index + 1)
+                        ]
+                        for row_index in range(len(tree_names))
+                    ]
 
                     distance_matrix = DistanceMatrix(tree_names, tree_distance_rows)
                     tree = DistanceTreeConstructor().nj(distance_matrix)
@@ -2222,10 +2226,25 @@ if "nd5_seqs" in st.session_state:
     </p>
     """, unsafe_allow_html=True)
 
-    cols = st.columns(4)
-    for i, (name, _) in enumerate(seqs.items()):
+    length_cards = []
+    for name in seqs:
         real_len = st.session_state["nd5_lengths"][name]
-        cols[i % 4].metric(name, f"{real_len} bp")
+        display_name = html.escape(translate_species(name, language))
+        length_cards.append(
+            f'<div style="min-width:0;padding:0.65rem 0.75rem;border:1px solid {THEME["BORDER"]};'
+            f'border-radius:0.65rem;background:{THEME["PANEL_BG"]};">'
+            f'<div style="font-size:0.85rem;line-height:1.3;overflow-wrap:anywhere;'
+            f'color:{THEME["TEXT_MUTED"]};">{display_name}</div>'
+            f'<div style="margin-top:0.25rem;font-size:1.05rem;font-weight:600;'
+            f'color:{THEME["TEXT"]};">{real_len:,} bp</div></div>'
+        )
+
+    st.markdown(
+        "<div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:0.5rem;'>"
+        + "".join(length_cards)
+        + "</div>",
+        unsafe_allow_html=True,
+    )
 
     with st.expander(T["preview"]):
         for name, seq in seqs.items():
@@ -2291,11 +2310,11 @@ with tab_results:
         fig.patch.set_facecolor(THEME["PANEL_BG"])
         ax.set_facecolor(THEME["PANEL_BG"])
 
-        img = ax.imshow(df_display.values, cmap=cmap, norm=norm, aspect='auto')
+        ax.imshow(df_display.values, cmap=cmap, norm=norm, aspect="auto")
 
         ax.set_xticks(np.arange(df_display.shape[1]))
         ax.set_yticks(np.arange(df_display.shape[0]))
-        ax.set_xticklabels(df_display.columns, rotation=45, ha='right', fontsize=12)
+        ax.set_xticklabels(df_display.columns, rotation=45, ha="right", fontsize=12)
         ax.set_yticklabels(df_display.index, fontsize=12)
         ax.set_title(T["identity"], pad=12, fontsize=18, color="#9CA3AF")
 
@@ -2309,16 +2328,15 @@ with tab_results:
                     j,
                     i,
                     f"{val:.2f}%",
-                    ha='center',
-                    va='center',
+                    ha="center",
+                    va="center",
                     color=text_color,
                     fontsize=10,
                 )
 
-        # Remove the side colorbar and adjust margins to better center the heatmap.
         fig.subplots_adjust(left=0.04, right=0.99, top=0.92, bottom=0.30)
-        ax.tick_params(axis='x', labelsize=12, colors="#9CA3AF")
-        ax.tick_params(axis='y', labelsize=12, colors="#9CA3AF")
+        ax.tick_params(axis="x", labelsize=12, colors="#9CA3AF")
+        ax.tick_params(axis="y", labelsize=12, colors="#9CA3AF")
         for spine in ax.spines.values():
             spine.set_visible(False)
         ax.set_xlabel("", color="#9CA3AF")
@@ -2563,7 +2581,6 @@ with tab_tree:
 
         terminals = tree.get_terminals()
         if terminals:
-            root_y = (len(terminals) - 1) / 2
             curr_xlim = ax.get_xlim()
             ax.set_xlim(left=-0.04, right=curr_xlim[1] + 0.02)
 
@@ -2572,9 +2589,9 @@ with tab_tree:
 
         fig.tight_layout()
         fig.subplots_adjust(left=0.04, right=0.98, top=0.95, bottom=0.08)
-        st.pyplot(fig, width = "stretch")
+        st.pyplot(fig, width="stretch")
         st.caption(T["branch_length_note"])
-        
+
         buf = BytesIO()
         fig.savefig(
             buf,
@@ -2590,5 +2607,6 @@ with tab_tree:
                 T["download_tree"],
                 data=buf.getvalue(),
                 file_name="ND5_phylogenetic_tree.png",
-                mime="image/png"
+                mime="image/png",
             )
+        plt.close(fig)
