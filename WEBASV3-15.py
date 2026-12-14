@@ -1,7 +1,7 @@
 """ND5 Phylogenetic Explorer — V15.
 
 Compares the mitochondrial ND5 gene across species pulled from NCBI:
-a pairwise similarity matrix, a pairwise detail view, a neighbour-joining
+a pairwise similarity matrix (list + table views), a neighbour-joining
 tree, and the raw sequences as FASTA.
 
 V15 changes (cleanup of V14):
@@ -214,11 +214,6 @@ pre, code {{ background: #070b14 !important; color: #d1d7e0 !important; border-r
 .stApp .nd5-closest {{ font-size: 0.88rem; color: var(--muted) !important; margin-bottom: 0.75rem; }}
 .stApp .nd5-closest b {{ color: var(--text) !important; }}
 
-.stApp .nd5-pair {{ background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin: 8px 0; }}
-.stApp .nd5-pair-names {{ font-size: 13px; color: var(--muted) !important; }}
-.stApp .nd5-pair-score {{ font-size: 2.1rem; font-weight: 700; margin: 2px 0 8px; }}
-.stApp .nd5-badge {{ display: inline-block; border-radius: 999px; padding: 3px 12px; font-size: 13px; font-weight: 600; }}
-.stApp .nd5-pair-desc {{ font-size: 0.88rem; color: var(--muted) !important; margin-top: 8px; }}
 
 .stApp .nd5-legend {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 4px 0 12px; font-size: 12px; }}
 .stApp .nd5-legend-item {{ display: inline-flex; align-items: center; gap: 5px; color: var(--muted) !important; }}
@@ -715,23 +710,6 @@ LANGS = {
         "list_caption": "เรียงจากคล้ายคลึงมากที่สุดไปน้อยที่สุด",
         "table_hint": "เลื่อนซ้าย-ขวาเพื่อดูทั้งตาราง · หมายเลขคอลัมน์ตรงกับหมายเลขแถว",
         "download_heatmap": "ดาวน์โหลดตารางความคล้ายคลึง (PNG)",
-        "pair_title": "เปรียบเทียบทีละคู่",
-        "pair_caption": "เลือกสิ่งมีชีวิตสองชนิดเพื่อดูความคล้ายคลึงของ ND5",
-        "species_a": "สิ่งมีชีวิตที่ 1",
-        "species_b": "สิ่งมีชีวิตที่ 2",
-        "pick_different": "กรุณาเลือกสิ่งมีชีวิตที่แตกต่างกัน",
-        "level_identical": "เหมือนกันทุกประการ",
-        "level_identical_desc": "ไม่มีความแตกต่างในลำดับที่วิเคราะห์",
-        "level_nearly": "แทบจะเหมือนกัน",
-        "level_nearly_desc": "มีความแตกต่างกันน้อยมาก",
-        "level_high": "ใกล้เคียงมาก",
-        "level_high_desc": "มีความใกล้เคียงกันของลำดับสูง",
-        "level_moderate": "ใกล้เคียงกันในระดับปานกลาง",
-        "level_moderate_desc": "พบความแตกต่างของลำดับบางส่วน",
-        "level_low": "ใกล้เคียงในระดับต่ำ",
-        "level_low_desc": "การแยกกันของสายพันธุ์ที่ชัดเจน",
-        "level_divergent": "แตกต่างกันอย่างมาก",
-        "level_divergent_desc": "พบความแตกต่างของลำดับในระดับสูง",
         # tree
         "phylo_tree": "แผนภูมิวิวัฒนาการจากลำดับ ND5",
         "no_tree": "ต้องมีสิ่งมีชีวิตจากรายการหลักอย่างน้อย 2 ชนิด จึงจะสร้างแผนภูมิวิวัฒนาการได้",
@@ -822,23 +800,6 @@ LANGS = {
         "list_caption": "Sorted from most to least similar",
         "table_hint": "Swipe sideways to see the whole table · column numbers match the row numbers",
         "download_heatmap": "Download similarity table (PNG)",
-        "pair_title": "Compare a pair",
-        "pair_caption": "Select two species to compare their ND5 similarity score.",
-        "species_a": "Species A",
-        "species_b": "Species B",
-        "pick_different": "Select two different species.",
-        "level_identical": "Identical",
-        "level_identical_desc": "No differences in the analyzed sequence.",
-        "level_nearly": "Nearly identical",
-        "level_nearly_desc": "Minimal differences in the analyzed sequence.",
-        "level_high": "Highly similar",
-        "level_high_desc": "Very closely related based on sequence similarity.",
-        "level_moderate": "Moderately similar",
-        "level_moderate_desc": "Shows some sequence divergence.",
-        "level_low": "Low similarity",
-        "level_low_desc": "Noticeable divergence between species.",
-        "level_divergent": "Divergent",
-        "level_divergent_desc": "Shows substantial sequence divergence.",
         # tree
         "phylo_tree": "Phylogenetic Tree from ND5 Sequences",
         "no_tree": "At least two species from the main list are needed to build the phylogenetic tree.",
@@ -857,16 +818,6 @@ LANGS = {
         "footer": "Sequence data from NCBI GenBank · Results are based on a single gene (ND5)",
     },
 }
-
-# (min score, colour, LANGS key prefix) — checked top to bottom
-SIMILARITY_LEVELS = [
-    (100.0, "#22c55e", "identical"),
-    (98.0, "#22c55e", "nearly"),
-    (95.0, "#4ade80", "high"),
-    (85.0, "#facc15", "moderate"),
-    (70.0, "#fb923c", "low"),
-    (0.0, "#f87171", "divergent"),
-]
 
 # Heatmap colour bands
 HEATMAP_BOUNDS = [75, 82, 88, 93, 97, 100]
@@ -1301,13 +1252,6 @@ def build_nj_tree(identity_df):
         if clade.name and clade.name.startswith("Inner"):
             clade.name = None
     return tree
-
-
-def similarity_level(score):
-    for threshold, color, key in SIMILARITY_LEVELS:
-        if score >= threshold:
-            return color, key
-    return SIMILARITY_LEVELS[-1][1], SIMILARITY_LEVELS[-1][2]
 
 
 HEATMAP_CMAP = mcolors.ListedColormap(HEATMAP_COLORS)
@@ -1884,29 +1828,6 @@ else:
         st.markdown(f'<div class="nd5-legend"><b>{html.escape(T["legend_title"])}</b>{legend}</div>', unsafe_allow_html=True)
         st.download_button(T["download_heatmap"], data=heatmap_png(identity_df, [display_name(x) for x in names], T["identity"]),
                            file_name="ND5_similarity_matrix.png", mime="image/png")
-
-        # pairwise detail
-        st.markdown(f"#### {T['pair_title']}")
-        st.caption(T["pair_caption"])
-        col_a, col_b = st.columns(2)
-        with col_a:
-            species_a = st.selectbox(T["species_a"], names, index=best_i, format_func=display_name, key="pair_a")
-        with col_b:
-            species_b = st.selectbox(T["species_b"], names, index=best_j, format_func=display_name, key="pair_b")
-
-        if species_a == species_b:
-            st.info(T["pick_different"])
-        else:
-            score = identity_df.loc[species_a, species_b]
-            color, level = similarity_level(score)
-            st.markdown(f"""
-            <div class="nd5-pair">
-              <div class="nd5-pair-names">{html.escape(display_name(species_a))} ↔ {html.escape(display_name(species_b))}</div>
-              <div class="nd5-pair-score">{score:.2f}%</div>
-              <b class="nd5-badge" style="background:{color}22;border:1px solid {color};color:{color};">{html.escape(T[f"level_{level}"])}</b>
-              <div class="nd5-pair-desc">{html.escape(T[f"level_{level}_desc"])}</div>
-            </div>
-            """, unsafe_allow_html=True)
 
     # ----- tree tab -----
     with tab_tree:
