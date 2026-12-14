@@ -224,6 +224,33 @@ pre, code {{ background: #070b14 !important; color: #d1d7e0 !important; border-r
 .stApp .nd5-legend-item {{ display: inline-flex; align-items: center; gap: 5px; color: var(--muted) !important; }}
 .stApp .nd5-swatch {{ width: 14px; height: 14px; border-radius: 4px; display: inline-block; }}
 
+/* similarity: list view */
+.stApp .nd5-rank {{ display: grid; gap: 8px; margin: 4px 0 12px; }}
+.stApp .nd5-rank-row {{ background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }}
+.stApp .nd5-rank-top {{ display: flex; justify-content: space-between; align-items: center; gap: 10px; }}
+.stApp .nd5-rank-name {{ font-size: 1rem; font-weight: 600; line-height: 1.35; }}
+.stApp .nd5-rank-num {{ display: inline-flex; min-width: 22px; height: 22px; border-radius: 7px; margin-right: 8px;
+    align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: var(--surface-2); color: var(--muted) !important; }}
+.stApp .nd5-rank-score {{ font-size: 1.15rem; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+.stApp .nd5-rank-track {{ height: 8px; border-radius: 99px; background: var(--surface-2); margin-top: 8px; overflow: hidden; }}
+.stApp .nd5-rank-bar {{ height: 100%; border-radius: 99px; }}
+
+/* similarity: table view (scrolls sideways, names stay pinned) */
+.stApp .nd5-hm-wrap {{ overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid var(--border);
+    border-radius: 12px; margin: 4px 0 12px; max-height: 75vh; }}
+.stApp .nd5-hm {{ border-collapse: separate; border-spacing: 2px; font-size: 13px; background: var(--surface); }}
+.stApp .nd5-hm thead th {{ position: sticky; top: 0; z-index: 2; background: var(--surface); color: var(--muted) !important;
+    font-size: 12px; font-weight: 700; padding: 6px 0; text-align: center; }}
+.stApp .nd5-hm td {{ min-width: 46px; height: 36px; text-align: center; border-radius: 6px; font-weight: 600;
+    font-variant-numeric: tabular-nums; padding: 0 4px; }}
+.stApp .nd5-hm th.nd5-hm-name {{ position: sticky; left: 0; z-index: 1; background: var(--surface); text-align: left;
+    white-space: nowrap; padding: 0 10px 0 6px; font-size: 13px; font-weight: 600; color: var(--text) !important; }}
+.stApp .nd5-hm thead th.nd5-hm-name {{ z-index: 3; }}
+.stApp .nd5-hm-idx {{ color: var(--accent); margin-right: 6px; font-size: 11px; }}
+@media (max-width: 640px) {{
+    .stApp .nd5-hm th.nd5-hm-name {{ min-width: 118px; max-width: 150px; white-space: normal; font-size: 12.5px; line-height: 1.3; }}
+}}
+
 .stApp .nd5-table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; margin: 6px 0 14px; }}
 .stApp .nd5-table th {{ text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
     color: var(--muted) !important; border-bottom: 1px solid var(--border); padding: 8px 6px; }}
@@ -681,6 +708,13 @@ LANGS = {
         "tab_sequences": "🧬 ลำดับเบส",
         "identity": "ตารางความคล้ายคลึงของลำดับนิวคลีโอไทด์ของ ND5 (%)",
         "legend_title": "ระดับความคล้ายคลึง:",
+        "view_label": "แสดงแบบ",
+        "view_list": "รายการ",
+        "view_table": "ตาราง",
+        "compare_against": "เปรียบเทียบกับ",
+        "list_caption": "เรียงจากคล้ายคลึงมากที่สุดไปน้อยที่สุด",
+        "table_hint": "เลื่อนซ้าย-ขวาเพื่อดูทั้งตาราง · หมายเลขคอลัมน์ตรงกับหมายเลขแถว",
+        "download_heatmap": "ดาวน์โหลดตารางความคล้ายคลึง (PNG)",
         "pair_title": "เปรียบเทียบทีละคู่",
         "pair_caption": "เลือกสิ่งมีชีวิตสองชนิดเพื่อดูความคล้ายคลึงของ ND5",
         "species_a": "สิ่งมีชีวิตที่ 1",
@@ -781,6 +815,13 @@ LANGS = {
         "tab_sequences": "🧬 Sequences",
         "identity": "ND5 Nucleotide Sequence Similarity Matrix (%)",
         "legend_title": "Similarity scale:",
+        "view_label": "Show as",
+        "view_list": "List",
+        "view_table": "Table",
+        "compare_against": "Compare with",
+        "list_caption": "Sorted from most to least similar",
+        "table_hint": "Swipe sideways to see the whole table · column numbers match the row numbers",
+        "download_heatmap": "Download similarity table (PNG)",
         "pair_title": "Compare a pair",
         "pair_caption": "Select two species to compare their ND5 similarity score.",
         "species_a": "Species A",
@@ -1269,6 +1310,48 @@ def similarity_level(score):
     return SIMILARITY_LEVELS[-1][1], SIMILARITY_LEVELS[-1][2]
 
 
+HEATMAP_CMAP = mcolors.ListedColormap(HEATMAP_COLORS)
+HEATMAP_CMAP.set_under(HEATMAP_COLORS[0])
+HEATMAP_CMAP.set_over(HEATMAP_DIAGONAL)
+HEATMAP_NORM = mcolors.BoundaryNorm(HEATMAP_BOUNDS, HEATMAP_CMAP.N)
+
+
+def heatmap_cell_colors(value):
+    """(background hex, readable text hex) for a similarity value."""
+    r, g, b, _ = HEATMAP_CMAP(HEATMAP_NORM(value))
+    ink = "#111827" if 0.299 * r + 0.587 * g + 0.114 * b > 0.55 else "#ffffff"
+    return mcolors.to_hex((r, g, b)), ink
+
+
+def heatmap_png(identity_df, labels, title):
+    """Render the similarity matrix as a PNG (for download / reports)."""
+    n = len(labels)
+    cell_font = max(6, min(11, int(15 - n * 0.4)))
+    fig, ax = plt.subplots(figsize=(max(7, n * 0.85), max(5.5, n * 0.65)), dpi=150, facecolor=C["SURFACE"])
+    ax.set_facecolor(C["SURFACE"])
+    ax.imshow(identity_df.to_numpy(), cmap=HEATMAP_CMAP, norm=HEATMAP_NORM, aspect="auto")
+    ax.set_xticks(np.arange(n), labels=labels, rotation=45, ha="right", fontsize=11, color=C["MUTED"])
+    ax.set_yticks(np.arange(n), labels=labels, fontsize=11, color=C["MUTED"])
+    ax.tick_params(length=0)
+    ax.set_title(title, pad=12, fontsize=14, color=C["TEXT"])
+    for i in range(n):
+        for j in range(n):
+            value = identity_df.iat[i, j]
+            ax.text(j, i, f"{value:.1f}", ha="center", va="center", fontsize=cell_font,
+                    color=heatmap_cell_colors(value)[1])
+    ax.set_xticks(np.arange(-0.5, n, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, n, 1), minor=True)
+    ax.grid(which="minor", color=C["SURFACE"], linewidth=2)
+    ax.tick_params(which="minor", length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    fig.tight_layout()
+    buffer = BytesIO()
+    fig.savefig(buffer, format="png", bbox_inches="tight", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return buffer.getvalue()
+
+
 def build_fasta(seqs, accessions):
     lines = []
     for name, seq in seqs.items():
@@ -1281,6 +1364,17 @@ def build_fasta(seqs, accessions):
 # SESSION STATE + SPECIES LIST
 # =====================================================================
 st.session_state.setdefault("custom_species_accessions", {})
+
+
+def is_phone_browser():
+    try:
+        user_agent = st.context.headers.get("User-Agent", "") or ""
+    except Exception:
+        return False
+    return bool(re.search(r"Mobi|Android|iPhone|iPod", user_agent))
+
+
+IS_PHONE = is_phone_browser()
 
 species_accessions = dict(BUILTIN_SPECIES)
 species_accessions.update(st.session_state["custom_species_accessions"])
@@ -1733,36 +1827,52 @@ else:
 
     # ----- similarity tab -----
     with tab_similarity:
-        labels = [display_name(name) for name in names]
-        cmap = mcolors.ListedColormap(HEATMAP_COLORS)
-        cmap.set_under(HEATMAP_COLORS[0])
-        cmap.set_over(HEATMAP_DIAGONAL)
-        norm = mcolors.BoundaryNorm(HEATMAP_BOUNDS, cmap.N)
+        st.markdown(f"#### {T['identity']}")
+        view = st.radio(
+            T["view_label"], [T["view_list"], T["view_table"]],
+            index=0 if IS_PHONE else 1, horizontal=True,
+            key=f"similarity_view_{language}",
+        )
 
-        cell_font = max(6, min(11, int(15 - n * 0.4)))
-        fig, ax = plt.subplots(figsize=(max(7, n * 0.85), max(5.5, n * 0.65)), dpi=130, facecolor=C["SURFACE"])
-        ax.set_facecolor(C["SURFACE"])
-        ax.imshow(identity_df.to_numpy(), cmap=cmap, norm=norm, aspect="auto")
-        ax.set_xticks(np.arange(n), labels=labels, rotation=45, ha="right", fontsize=11, color=C["MUTED"])
-        ax.set_yticks(np.arange(n), labels=labels, fontsize=11, color=C["MUTED"])
-        ax.tick_params(length=0)
-        ax.set_title(T["identity"], pad=12, fontsize=14, color=C["TEXT"])
-        for i in range(n):
-            for j in range(n):
-                value = identity_df.iat[i, j]
-                r, g, b, _ = cmap(norm(value))
-                ax.text(j, i, f"{value:.1f}", ha="center", va="center", fontsize=cell_font,
-                        color="#111827" if 0.299 * r + 0.587 * g + 0.114 * b > 0.55 else "white")
-        # thin gaps between cells
-        ax.set_xticks(np.arange(-0.5, n, 1), minor=True)
-        ax.set_yticks(np.arange(-0.5, n, 1), minor=True)
-        ax.grid(which="minor", color=C["SURFACE"], linewidth=2)
-        ax.tick_params(which="minor", length=0)
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-        fig.tight_layout()
-        st.pyplot(fig, width="stretch")
-        plt.close(fig)
+        if view == T["view_list"]:
+            # --- list view: one species vs all others, big and sorted ---
+            default_focus = "Human (Homo sapiens)" if "Human (Homo sapiens)" in names else names[0]
+            focus = st.selectbox(T["compare_against"], names, index=names.index(default_focus),
+                                 format_func=display_name, key="focus_species")
+            others = identity_df.loc[focus].drop(focus).sort_values(ascending=False)
+            low = max(0.0, np.floor(others.min()) - 5)
+            rows = []
+            for rank, (other, score) in enumerate(others.items(), start=1):
+                fill, _ = heatmap_cell_colors(score)
+                width = max(4.0, (score - low) / (100 - low) * 100)
+                rows.append(
+                    f'<div class="nd5-rank-row"><div class="nd5-rank-top">'
+                    f'<span class="nd5-rank-name"><span class="nd5-rank-num">{rank}</span>{html.escape(display_name(other))}</span>'
+                    f'<b class="nd5-rank-score" style="color:{fill};">{score:.1f}%</b></div>'
+                    f'<div class="nd5-rank-track"><div class="nd5-rank-bar" style="width:{width:.1f}%;background:{fill};"></div></div></div>'
+                )
+            st.caption(T["list_caption"])
+            st.markdown(f'<div class="nd5-rank">{"".join(rows)}</div>', unsafe_allow_html=True)
+        else:
+            # --- table view: real HTML table, swipe sideways on phones ---
+            header = "".join(f"<th>{k}</th>" for k in range(1, n + 1))
+            body = []
+            for i, row_name in enumerate(names):
+                cells = []
+                for j in range(n):
+                    value = identity_df.iat[i, j]
+                    fill, ink = heatmap_cell_colors(value)
+                    cells.append(f'<td style="background:{fill};color:{ink};">{value:.1f}</td>')
+                body.append(
+                    f'<tr><th class="nd5-hm-name"><b class="nd5-hm-idx">{i + 1}</b>'
+                    f'{html.escape(display_name(row_name))}</th>{"".join(cells)}</tr>'
+                )
+            st.caption(T["table_hint"])
+            st.markdown(
+                f'<div class="nd5-hm-wrap"><table class="nd5-hm"><thead><tr><th class="nd5-hm-name"></th>{header}</tr></thead>'
+                f'<tbody>{"".join(body)}</tbody></table></div>',
+                unsafe_allow_html=True,
+            )
 
         band_labels = [f"< {HEATMAP_BOUNDS[1]}"] + [
             f"{lo}–{hi}" for lo, hi in zip(HEATMAP_BOUNDS[1:-2], HEATMAP_BOUNDS[2:-1])
@@ -1772,6 +1882,8 @@ else:
             for color, label in zip(HEATMAP_COLORS, band_labels)
         )
         st.markdown(f'<div class="nd5-legend"><b>{html.escape(T["legend_title"])}</b>{legend}</div>', unsafe_allow_html=True)
+        st.download_button(T["download_heatmap"], data=heatmap_png(identity_df, [display_name(x) for x in names], T["identity"]),
+                           file_name="ND5_similarity_matrix.png", mime="image/png")
 
         # pairwise detail
         st.markdown(f"#### {T['pair_title']}")
@@ -1791,7 +1903,7 @@ else:
             <div class="nd5-pair">
               <div class="nd5-pair-names">{html.escape(display_name(species_a))} ↔ {html.escape(display_name(species_b))}</div>
               <div class="nd5-pair-score">{score:.2f}%</div>
-              <span class="nd5-badge" style="background:{color}22;border:1px solid {color};color:{color} !important;">{html.escape(T[f"level_{level}"])}</span>
+              <b class="nd5-badge" style="background:{color}22;border:1px solid {color};color:{color};">{html.escape(T[f"level_{level}"])}</b>
               <div class="nd5-pair-desc">{html.escape(T[f"level_{level}_desc"])}</div>
             </div>
             """, unsafe_allow_html=True)
@@ -1815,13 +1927,15 @@ else:
                         clade.branch_length /= longest
 
             leaves = len(tree.get_terminals())
-            fig = plt.figure(figsize=(10, max(5, min(20, leaves * 0.45))), facecolor=C["SURFACE"])
+            # Narrower figure on phones = bigger labels after the image is scaled to the screen.
+            fig_width = 5.5 if IS_PHONE else 10
+            fig = plt.figure(figsize=(fig_width, max(5, min(20, leaves * 0.45))), facecolor=C["SURFACE"])
             ax = fig.add_subplot(111)
             ax.set_facecolor(C["SURFACE"])
             Phylo.draw(tree, axes=ax, do_show=False, show_confidence=False,
                        label_func=lambda clade: clade.name or "")
 
-            label_size = max(8, min(13, int(16 - leaves * 0.2)))
+            label_size = 11 if IS_PHONE else max(8, min(13, int(16 - leaves * 0.2)))
             for text in ax.texts:
                 text.set_fontproperties(font_prop)
                 text.set_fontsize(label_size)
