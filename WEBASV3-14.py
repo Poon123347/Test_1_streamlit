@@ -2612,17 +2612,3 @@ with tab_tree:
         plt.close(fig)
 
 
-
-
-
-
-
-
-# Update
-# Language to make thai more natural well as much as I can. Kidda done
-# Concidering if I should add to section to add your own ND5 (It's maybe a little hard lol) and maybe add a some more lesser apes. ok I'm not adding apes. done lol a little bug but not very concering
-# Speaking of fetching things I SHOULD MAKE A SELECT ALL BUTTON (Why not earlier lol) done
-# Thinking if I should "thanks for using , ขอบคุณที่ใช้งาน or something at the bottom of the page after fetching data. UH why though.
-# Well yes I should have QR code for the site and make it drink coffee or something to make it always open. Done not sure about coffe though
-# Need new photo in ภาคผนวก???? done
-# this'll probably be the final update like V1.0 so I'm lazy as shi.
