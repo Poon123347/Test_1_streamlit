@@ -264,7 +264,7 @@ Entrez.email = "poonthakorn@gmail.com"
 NCBI_ERRORS = (HTTPError, URLError, OSError, ValueError, RuntimeError)
 THAI_CHARS = re.compile(r"[฀-๿]")
 TRAILING_PARENS = re.compile(r"\s*\(([^()]*)\)\s*$")
-FEEDBACK_URL = "https//docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog"
+FEEDBACK_URL = https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog
 
 ND5_FEATURE_TYPES = ("CDS", "gene", "misc_feature", "region", "exon", "mat_peptide")
 ND5_GENE_ALIASES = {
