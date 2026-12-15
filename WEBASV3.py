@@ -264,7 +264,7 @@ Entrez.email = "poonthakorn@gmail.com"
 NCBI_ERRORS = (HTTPError, URLError, OSError, ValueError, RuntimeError)
 THAI_CHARS = re.compile(r"[฀-๿]")
 TRAILING_PARENS = re.compile(r"\s*\(([^()]*)\)\s*$")
-FEEDBACK_URL = "https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog"
+FEEDBACK_URL = "https//docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog"
 
 ND5_FEATURE_TYPES = ("CDS", "gene", "misc_feature", "region", "exon", "mat_peptide")
 ND5_GENE_ALIASES = {
@@ -299,12 +299,12 @@ BUILTIN_SPECIES = {
 
 # (icon, English label, Thai label, members by short English name)
 CATEGORIES = [
-    ("🧑", "Hominins", "กลุ่มมนุษย์", ["Human", "Neanderthal", "Denisovan"]),
-    ("🐵", "Closest relatives to human", "ลิงสายพันธุ์ที่ใกล้ชิดกับมนุษย์มากที่สุด", ["Chimpanzee", "Bonobo"]),
-    ("🦍", "Great apes", "ลิงไม่มีหางกลุ่มใหญ่", ["Eastern Gorilla", "Western Gorilla"]),
-    ("🦧", "Orangutans", "อุรังอุตัง", ["Bornean Orangutan", "Sumatran Orangutan"]),
-    ("🌳", "Lesser apes", "ลิงไม่มีหางกลุ่มเล็ก", ["Common Gibbon"]),
-    ("🐒", "Old World monkeys", "ลิงโลกเก่า", [
+    ("", "Hominins", "กลุ่มมนุษย์", ["Human", "Neanderthal", "Denisovan"]),
+    ("", "Closest relatives to human", "ลิงสายพันธุ์ที่ใกล้ชิดกับมนุษย์มากที่สุด", ["Chimpanzee", "Bonobo"]),
+    ("", "Great apes", "ลิงไม่มีหางกลุ่มใหญ่", ["Eastern Gorilla", "Western Gorilla"]),
+    ("", "Orangutans", "อุรังอุตัง", ["Bornean Orangutan", "Sumatran Orangutan"]),
+    ("", "Lesser apes", "ลิงไม่มีหางกลุ่มเล็ก", ["Common Gibbon"]),
+    ("", "Old World monkeys", "ลิงโลกเก่า", [
         "Rhesus Macaque", "Barbary Macaque", "Green Monkey",
         "Proboscis Monkey", "Black-and-White Colobus Monkeys",
     ]),
@@ -642,7 +642,7 @@ LANGS = {
         "title": "การถอดรหัสดีเอ็นเอของมนุษย์ด้วยชีวสารสนเทศ",
         "subtitle": "เปรียบเทียบลำดับนิวคลีโอไทด์ของยีน ND5 ในไมโทคอนเดรียระหว่างสิ่งมีชีวิต ตารางความคล้ายคลึงของลำดับและแผนภูมิวิวัฒนาการ",
         "pills": ["ข้อมูลจาก NCBI", "ยีน ND5 ในไมโทคอนเดรีย", "Neighbor-Joining"],
-        "kicker": "🧬 ชีวสารสนเทศ · ยีน ND5",
+        "kicker": "ชีวสารสนเทศ · ยีน ND5",
         "howto_title": "วิธีใช้งาน",
         "workflow_step1": "เปิดหมวดหมู่แล้วติ๊กเลือกสิ่งมีชีวิตอย่างน้อย 2 ชนิด",
         "workflow_step2": "กดปุ่ม \"ดึงข้อมูล\" แล้วรอแถบความคืบหน้าจนเสร็จ",
@@ -651,7 +651,7 @@ LANGS = {
         # sidebar
         "about_title": "เกี่ยวกับ",
         "nd5_note": "ND5 เป็นยีนที่อยู่ในจีโนมไมโทคอนเดรีย โปรแกรมจะสกัดลำดับนิวคลีโอไทด์ของยีน ND5 จากข้อมูลไมโทคอนเดรียใน NCBI เพื่อนำมาเปรียบเทียบระหว่างสิ่งมีชีวิต",
-        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม หากท่านใช้ปุ่มไม่ได้กรุณาใช้ลิงค์ docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
+        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม หากท่านใช้ปุ่มไม่ได้กรุณาใช้ลิงค์ https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
         "feedback_button": "ส่งความคิดเห็น",
         # step 1
         "section_step": "ขั้นตอนที่ {n}",
@@ -661,9 +661,9 @@ LANGS = {
         "your_species": "สายพันธุ์ของคุณ",
         "fetch": "ดึงข้อมูล",
         "select_all": "เลือกทั้งหมด",
-        "clear": "ล้างการเลือก",
+        "clear": "ยกเลิกการเลือก",
         # add species
-        "add_species": "➕ เพิ่มสิ่งมีชีวิตของคุณเอง",
+        "add_species": "เพิ่มสิ่งมีชีวิตของคุณเอง",
         "search_species": "ค้นหาสิ่งมีชีวิตจาก NCBI",
         "search_placeholder": "ชื่อสามัญ ชื่อวิทยาศาสตร์ หรือชื่อภาษาไทย",
         "search_button": "ค้นหา",
@@ -689,7 +689,7 @@ LANGS = {
         "fetch_progress": "กำลังดึงข้อมูล ND5: {name}",
         "computing": "กำลังเปรียบเทียบลำดับ...",
         "need_two_valid": "ต้องมีลำดับ ND5 ที่ใช้งานได้อย่างน้อย 2 ลำดับ",
-        "missing_nd5": "⚠️ สิ่งมีชีวิตต่อไปนี้ไม่พบข้อมูล ND5 ในฐานข้อมูล NCBI:",
+        "missing_nd5": "สิ่งมีชีวิตต่อไปนี้ไม่พบข้อมูล ND5 ในฐานข้อมูล NCBI:",
         "tree_filter_note": "สิ่งมีชีวิตที่เพิ่มเองจะยังสามารถดูผลการเปรียบเทียบได้ แต่จะไม่ถูกนำไปใช้ในแผนภูมิวิวัฒนาการหลัก หากต้องการให้แสดงในแผนภูมิ กรุณาเลือกสิ่งมีชีวิตจากรายการที่มีอยู่แล้ว",
         # step 2: results
         "section_results": "ผลการวิเคราะห์",
@@ -698,9 +698,9 @@ LANGS = {
         "stat_avg": "ความคล้ายคลึงเฉลี่ย",
         "stat_length": "ความยาว ND5",
         "closest_pair": "คู่ที่คล้ายกันมากที่สุด",
-        "tab_similarity": "📊 ความคล้ายคลึง",
-        "tab_tree": "🌳 แผนภูมิวิวัฒนาการ",
-        "tab_sequences": "🧬 ลำดับเบส",
+        "tab_similarity": "ตารางความคล้ายคลึง",
+        "tab_tree": "แผนภูมิวิวัฒนาการ",
+        "tab_sequences": "ลำดับเบส",
         "identity": "ตารางความคล้ายคลึงของลำดับนิวคลีโอไทด์ของ ND5 (%)",
         "legend_title": "ระดับความคล้ายคลึง:",
         "view_label": "แสดงแบบ",
@@ -732,7 +732,7 @@ LANGS = {
         "title": "ND5 Phylogenetic Explorer",
         "subtitle": "Compare mitochondrial ND5 nucleotide sequences across species — sequence similarity matrix and phylogenetic tree.",
         "pills": ["Data from NCBI", "Mitochondrial ND5 gene", "Neighbor-Joining"],
-        "kicker": "🧬 Bioinformatics · ND5 gene",
+        "kicker": "Bioinformatics · ND5 gene",
         "howto_title": "How to use",
         "workflow_step1": "Open a group and tick at least two species.",
         "workflow_step2": "Press Fetch and wait for the progress bar to finish.",
@@ -753,7 +753,7 @@ LANGS = {
         "select_all": "Select all",
         "clear": "Clear",
         # add species
-        "add_species": "➕ Add your own species",
+        "add_species": "Add your own species",
         "search_species": "Search NCBI for a species",
         "search_placeholder": "Common, scientific, or Thai name",
         "search_button": "Search",
@@ -779,7 +779,7 @@ LANGS = {
         "fetch_progress": "Fetching ND5: {name}",
         "computing": "Comparing sequences...",
         "need_two_valid": "At least two valid ND5 sequences are required.",
-        "missing_nd5": "⚠️ The following species do not have ND5 data in NCBI:",
+        "missing_nd5": "The following species do not have ND5 data in NCBI:",
         "tree_filter_note": "Custom-added taxa remain available for sequence comparison results but are excluded from the main phylogenetic tree. To include a taxon in the main tree, select a species from the supported main-species list.",
         # step 2: results
         "section_results": "Results",
@@ -788,9 +788,9 @@ LANGS = {
         "stat_avg": "Average similarity",
         "stat_length": "ND5 length",
         "closest_pair": "Most similar pair",
-        "tab_similarity": "📊 Similarity",
-        "tab_tree": "🌳 Phylogenetic tree",
-        "tab_sequences": "🧬 Sequences",
+        "tab_similarity": "Similarity table",
+        "tab_tree": "Phylogenetic tree",
+        "tab_sequences": "Sequences",
         "identity": "ND5 Nucleotide Sequence Similarity Matrix (%)",
         "legend_title": "Similarity scale:",
         "view_label": "Show as",
