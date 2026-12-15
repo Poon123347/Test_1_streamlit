@@ -651,7 +651,7 @@ LANGS = {
         # sidebar
         "about_title": "เกี่ยวกับ",
         "nd5_note": "ND5 เป็นยีนที่อยู่ในจีโนมไมโทคอนเดรีย โปรแกรมจะสกัดลำดับนิวคลีโอไทด์ของยีน ND5 จากข้อมูลไมโทคอนเดรียใน NCBI เพื่อนำมาเปรียบเทียบระหว่างสิ่งมีชีวิต",
-        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม หากใช้ปุ่มไม่ได้กรุณาใช้ https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
+        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม หากท่านใช้ปุ่มไม่ได้กรุณาใช้ลิงค์ docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
         "feedback_button": "ส่งความคิดเห็น",
         # step 1
         "section_step": "ขั้นตอนที่ {n}",
