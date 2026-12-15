@@ -651,7 +651,7 @@ LANGS = {
         # sidebar
         "about_title": "เกี่ยวกับ",
         "nd5_note": "ND5 เป็นยีนที่อยู่ในจีโนมไมโทคอนเดรีย โปรแกรมจะสกัดลำดับนิวคลีโอไทด์ของยีน ND5 จากข้อมูลไมโทคอนเดรียใน NCBI เพื่อนำมาเปรียบเทียบระหว่างสิ่งมีชีวิต",
-        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม",
+        "feedback_text": "หากท่านใช้งานเว็บแอปพลิเคชันแล้วและมีข้อเสนอแนะหรือคำติชม กรุณาตอบแบบฟอร์ม หากใช้ปุ่มไม่ได้กรุณาใช้ https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
         "feedback_button": "ส่งความคิดเห็น",
         # step 1
         "section_step": "ขั้นตอนที่ {n}",
@@ -741,7 +741,7 @@ LANGS = {
         # sidebar
         "about_title": "About",
         "nd5_note": "ND5 is a gene in the mitochondrial genome. The app extracts the ND5 nucleotide sequence from mitochondrial records in NCBI and compares it across species.",
-        "feedback_text": "Used the app? Feedback and suggestions are very welcome.",
+        "feedback_text": "Used the app? Feedback and suggestions are very welcome. If the button doesn't work please use this link https://docs.google.com/forms/d/e/1FAIpQLSfO4ySu4_FiHhOjXz4w87gPZYcfBNikQpo8IeAqBrN9fH8QfA/viewform?usp=dialog",
         "feedback_button": "Give feedback",
         # step 1
         "section_step": "Step {n}",
