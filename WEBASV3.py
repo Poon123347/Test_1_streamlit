@@ -299,12 +299,12 @@ BUILTIN_SPECIES = {
 
 # (icon, English label, Thai label, members by short English name)
 CATEGORIES = [
-    ("🧑", "Hominins", "กลุ่มมนุษย์", ["Human", "Neanderthal", "Denisovan"]),
-    ("🐵", "Closest relatives to human", "ลิงสายพันธุ์ที่ใกล้ชิดกับมนุษย์มากที่สุด", ["Chimpanzee", "Bonobo"]),
-    ("🦍", "Great apes", "ลิงไม่มีหางกลุ่มใหญ่", ["Eastern Gorilla", "Western Gorilla"]),
-    ("🦧", "Orangutans", "อุรังอุตัง", ["Bornean Orangutan", "Sumatran Orangutan"]),
-    ("🌳", "Lesser apes", "ลิงไม่มีหางกลุ่มเล็ก", ["Common Gibbon"]),
-    ("🐒", "Old World monkeys", "ลิงโลกเก่า", [
+    ("", "Hominins", "กลุ่มมนุษย์", ["Human", "Neanderthal", "Denisovan"]),
+    ("", "Closest relatives to human", "ลิงสายพันธุ์ที่ใกล้ชิดกับมนุษย์มากที่สุด", ["Chimpanzee", "Bonobo"]),
+    ("", "Great apes", "ลิงไม่มีหางกลุ่มใหญ่", ["Eastern Gorilla", "Western Gorilla"]),
+    ("", "Orangutans", "อุรังอุตัง", ["Bornean Orangutan", "Sumatran Orangutan"]),
+    ("", "Lesser apes", "ลิงไม่มีหางกลุ่มเล็ก", ["Common Gibbon"]),
+    ("", "Old World monkeys", "ลิงโลกเก่า", [
         "Rhesus Macaque", "Barbary Macaque", "Green Monkey",
         "Proboscis Monkey", "Black-and-White Colobus Monkeys",
     ]),
